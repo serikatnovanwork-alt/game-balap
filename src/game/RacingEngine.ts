@@ -97,6 +97,7 @@ export class RacingEngine {
   private hudAccum = 0;
   private playerPrevThrottle = false;
   private backfireAudioCooldown = 0;
+  private crowdSurge = 0;
 
   // Spring camera state
   private camPos = new THREE.Vector3(0, 5, 10);
@@ -429,6 +430,7 @@ export class RacingEngine {
     this.bannerTimer = 0;
     this.shakeTrauma = 0;
     this.hitstopTimer = 0;
+    this.crowdSurge = skipCountdown ? 0.9 : 0.45;
 
     if (skipCountdown) {
       this.phase = 'playing';
@@ -790,6 +792,8 @@ export class RacingEngine {
           } else {
             this.circuit.setCountdownLights(6);
             this.audio.playCountdownBeep(true);
+            this.audio.playCrowdCheerSwell(0.9);
+            this.crowdSurge = 1.0;
             this.phase = 'playing';
             this.showBanner('GO!', 'drift', 0.9);
           }
@@ -848,19 +852,27 @@ export class RacingEngine {
               car.finalLapPending = false;
               this.showBanner('FINAL LAP!', 'warning', 2.4);
               this.audio.playLapFanfare(false);
+              this.audio.playCrowdCheerSwell(0.92);
+              this.crowdSurge = 1.0;
             } else if (car.newBestLapPending && car.checkpoints.lap > 2) {
               car.newBestLapPending = false;
               this.showBanner('NEW BEST LAP!', 'best', 2.4);
               this.audio.playLapFanfare(false);
+              this.audio.playCrowdCheerSwell(0.85);
+              this.crowdSurge = 0.95;
             } else if (car.lapCompletePending && !car.finished) {
               car.lapCompletePending = false;
               this.audio.playLapFanfare(false);
+              this.audio.playCrowdCheerSwell(0.75);
+              this.crowdSurge = 0.85;
             }
 
             if (car.finished && this.phase === 'playing') {
               this.phase = 'finished';
               document.body.dataset.state = 'gameover';
               this.audio.playLapFanfare(true);
+              this.audio.playCrowdCheerSwell(1.0);
+              this.crowdSurge = 1.0;
               this.showBanner('FINISH!', 'best', 3.0);
               this.pushHudSnapshot();
             }
@@ -936,7 +948,23 @@ export class RacingEngine {
       this.effects.update(dt);
       this.updateChaseCamera(dt);
 
+      this.crowdSurge = Math.max(0, this.crowdSurge - dt * 0.35);
+
       const player = this.cars[0];
+      const startSample = this.track.samples[0];
+      const distToStart = player && startSample
+        ? Math.hypot(player.x - startSample.x, player.z - startSample.z)
+        : 120;
+      const grandstandProximity = Math.max(0, 1 - distToStart / 115);
+      const speedHype = player ? Math.min(0.28, (Math.abs(player.speed) / MAX_SPEED_MS) * 0.28) : 0;
+      const liveCrowdLevel = Math.min(
+        1,
+        Math.max(
+          this.crowdSurge,
+          this.phase === 'countdown' ? 0.58 + (this.countdownStep / 6) * 0.34 : 0.28 + grandstandProximity * 0.62 + speedHype * grandstandProximity,
+        ),
+      );
+
       if (player) {
         this.audio.updateLoop({
           active: true,
@@ -947,6 +975,7 @@ export class RacingEngine {
           driftAngleDeg: player.driftAngleDeg,
           nitroActive: player.nitroActive,
           speedKmh: Math.abs(player.speed) * 3.6,
+          crowdLevel: liveCrowdLevel,
         });
 
         this.circuit.sunLight.target.position.set(player.x, 0, player.z);
@@ -978,7 +1007,20 @@ export class RacingEngine {
       });
     }
 
-    this.circuit.update(dt, this.timeSec);
+    // Live crowd excitement drives cheering energy, Mexican wave speed, flag waving & camera flashes
+    const startRef = this.track.samples[0];
+    const pCar = this.cars[0];
+    const pDist = pCar && startRef ? Math.hypot(pCar.x - startRef.x, pCar.z - startRef.z) : 120;
+    const crowdExcitement =
+      this.phase === 'title'
+        ? 0.62
+        : this.phase === 'finished'
+          ? 1.0
+          : this.phase === 'countdown'
+            ? 0.68 + (this.countdownStep / 6) * 0.3
+            : Math.min(1, Math.max(0.45, this.crowdSurge, 0.42 + Math.max(0, 1 - pDist / 115) * 0.58));
+
+    this.circuit.update(dt, this.timeSec, crowdExcitement);
     this.renderScene();
 
     this.hudAccum += dt;

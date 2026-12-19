@@ -7,7 +7,7 @@ import type { CircuitId, TimeTheme, TrackData } from './types';
 export interface LoadedCircuitAssets {
   group: THREE.Group;
   applyTheme: (theme: TimeTheme) => void;
-  update: (dt: number, timeSec: number) => void;
+  update: (dt: number, timeSec: number, excitement?: number) => void;
   dispose: () => void;
 }
 
@@ -164,11 +164,12 @@ function tuneMaterials(
           mat.emissiveIntensity = 0.14;
           emissiveTags.push({ mat, kind: 'glass' });
         } else if (name.includes('st_glass')) {
-          mat.roughness = 0.1;
-          mat.metalness = 0.25;
+          mat.color.setHex(0x94c2e6);
+          mat.roughness = 0.06;
+          mat.metalness = 0.18;
           mat.transparent = true;
-          mat.opacity = 0.28;
-          mat.envMapIntensity = 0.65;
+          mat.opacity = 0.08;
+          mat.envMapIntensity = 0.55;
           mat.emissive = new THREE.Color(0x000000);
           mat.emissiveIntensity = 0.0;
           mat.depthWrite = false;
@@ -855,7 +856,7 @@ export function loadCircuitGlbAssets(params: {
   return {
     group: assetGroup,
     applyTheme,
-    update: (dt: number, timeSec: number) => spectators.update(dt, timeSec),
+    update: (dt: number, timeSec: number, excitement = 0.55) => spectators.update(dt, timeSec, excitement),
     dispose: () => {
       disposed = true;
       spectators.dispose();

@@ -818,44 +818,79 @@ export function buildProceduralEnvMap(
 
   const envScene = new THREE.Scene();
 
-  const skyGeo = new THREE.SphereGeometry(50, 24, 14);
+  const skyGeo = new THREE.SphereGeometry(52, 28, 16);
   const skyMat = new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide });
   envScene.add(new THREE.Mesh(skyGeo, skyMat));
 
-  const floorGeo = new THREE.CircleGeometry(45, 24);
+  // Rich ground bounce plane so lower rocker panels & diffusers pick up subtle tarmac contrast
+  const floorGeo = new THREE.CircleGeometry(48, 28);
   floorGeo.rotateX(-Math.PI / 2);
-  const floorColor = theme === 'night' ? 0x090e18 : theme === 'sunset' ? 0x2c2426 : 0x3b443e;
-  envScene.add(new THREE.Mesh(floorGeo, new THREE.MeshBasicMaterial({ color: floorColor })));
+  const floorColor = theme === 'night' ? 0x0a101d : theme === 'sunset' ? 0x2f252a : 0x3b4340;
+  const floorMat = new THREE.MeshBasicMaterial({ color: floorColor });
+  envScene.add(new THREE.Mesh(floorGeo, floorMat));
 
-  // Restrained softbox strips for sleek automotive highlight ribbons
-  const stripColor = theme === 'night' ? 0xc8def8 : theme === 'sunset' ? 0xefd0a8 : 0xf4f7fb;
-  const stripIntensity = theme === 'night' ? 2.4 : theme === 'sunset' ? 1.5 : 1.45;
+  // Subtle horizon bounce ring (creates that crisp dark-to-bright automotive bodyline crease!)
+  const horizonGeo = new THREE.CylinderGeometry(44, 44, 7.5, 32, 1, true);
+  const horizonColor = theme === 'night' ? 0x162b4d : theme === 'sunset' ? 0xd98a54 : 0xdbeeff;
+  const horizonMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(horizonColor).multiplyScalar(theme === 'night' ? 0.95 : 1.15),
+    side: THREE.BackSide,
+  });
+  const horizonRing = new THREE.Mesh(horizonGeo, horizonMat);
+  horizonRing.position.y = 3.2;
+  envScene.add(horizonRing);
+
+  // Sculpted overhead automotive softbox ribbons for sleek curved-panel clearcoat highlights
+  const stripColor = theme === 'night' ? 0xbcd8fa : theme === 'sunset' ? 0xf7d4a8 : 0xf8fbff;
+  const stripIntensity = theme === 'night' ? 2.5 : theme === 'sunset' ? 1.7 : 1.65;
   const stripMat = new THREE.MeshBasicMaterial({
     color: new THREE.Color(stripColor).multiplyScalar(stripIntensity),
   });
+  const stripGeo = new THREE.PlaneGeometry(16, 1.6);
   for (let i = 0; i < 6; i++) {
-    const a = (i / 6) * Math.PI * 2;
-    const panel = new THREE.Mesh(new THREE.PlaneGeometry(14, 1.8), stripMat);
-    panel.position.set(Math.cos(a) * 28, 12 + (i % 2) * 4, Math.sin(a) * 28);
+    const a = (i / 6) * Math.PI * 2 + 0.25;
+    const panel = new THREE.Mesh(stripGeo, stripMat);
+    panel.position.set(Math.cos(a) * 26, 13 + (i % 2) * 5, Math.sin(a) * 26);
     panel.lookAt(0, 0, 0);
     envScene.add(panel);
   }
 
-  // Balanced horizon key highlight (no white blowout!)
-  const keyColor = theme === 'night' ? 0x93c5fd : theme === 'sunset' ? 0xeaa25c : 0xfff6e0;
-  const keySun = new THREE.Mesh(
-    new THREE.SphereGeometry(2.6, 12, 12),
-    new THREE.MeshBasicMaterial({ color: new THREE.Color(keyColor).multiplyScalar(theme === 'night' ? 2.0 : 2.2) }),
-  );
-  keySun.position.set(theme === 'night' ? -22 : 26, theme === 'sunset' ? 9 : 22, -24);
+  // Overhead zenith softbox giving hoods & roofs a silky studio sheen
+  const zenithGeo = new THREE.PlaneGeometry(24, 9);
+  zenithGeo.rotateX(Math.PI / 2);
+  const zenithMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(theme === 'night' ? 0x3b66a8 : theme === 'sunset' ? 0xe8b594 : 0xffffff).multiplyScalar(
+      theme === 'night' ? 1.15 : 1.35,
+    ),
+  });
+  const zenith = new THREE.Mesh(zenithGeo, zenithMat);
+  zenith.position.set(0, 26, 0);
+  envScene.add(zenith);
+
+  // Balanced horizon sun/moon key reflection (controlled so bloom never blows out)
+  const keyColor = theme === 'night' ? 0x93c5fd : theme === 'sunset' ? 0xf2aa63 : 0xfff7e2;
+  const keyGeo = new THREE.SphereGeometry(2.8, 12, 12);
+  const keyMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(keyColor).multiplyScalar(theme === 'night' ? 2.1 : 2.35),
+  });
+  const keySun = new THREE.Mesh(keyGeo, keyMat);
+  keySun.position.set(theme === 'night' ? -22 : 26, theme === 'sunset' ? 9.5 : 23, -24);
   envScene.add(keySun);
 
-  const rt = pmrem.fromScene(envScene, 0.045);
+  const rt = pmrem.fromScene(envScene, 0.04);
 
   skyGeo.dispose();
   skyMat.dispose();
   floorGeo.dispose();
+  floorMat.dispose();
+  horizonGeo.dispose();
+  horizonMat.dispose();
+  stripGeo.dispose();
   stripMat.dispose();
+  zenithGeo.dispose();
+  zenithMat.dispose();
+  keyGeo.dispose();
+  keyMat.dispose();
   pmrem.dispose();
 
   return rt.texture;

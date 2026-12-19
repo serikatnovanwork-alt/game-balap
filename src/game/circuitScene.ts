@@ -19,7 +19,7 @@ export interface CircuitEnvironment {
   applyTheme: (theme: TimeTheme, scene: THREE.Scene) => THREE.CanvasTexture;
   setCountdownLights: (step: number) => void;
   setShowroomMode: (active: boolean) => void;
-  update: (dt: number, timeSec: number) => void;
+  update: (dt: number, timeSec: number, excitement?: number) => void;
   dispose: () => void;
 }
 
@@ -329,12 +329,12 @@ export function buildCircuitEnvironment(
   const asphaltMat = new THREE.MeshStandardMaterial({
     map: textures.asphaltMap,
     bumpMap: textures.asphaltBump,
-    bumpScale: 0.11,
+    bumpScale: 0.14,
     roughnessMap: textures.asphaltRoughDry,
     color: 0xffffff,
     roughness: 1.0,
-    metalness: 0.04,
-    envMapIntensity: 0.35,
+    metalness: 0.05,
+    envMapIntensity: 0.42,
   });
   const asphaltMesh = new THREE.Mesh(asphaltGeo, asphaltMat);
   asphaltMesh.receiveShadow = true;
@@ -1130,78 +1130,100 @@ export function buildCircuitEnvironment(
     skyMat.map = skyTex;
     skyMat.needsUpdate = true;
 
-    if (theme === 'sunset') {
-      targetScene.fog = new THREE.FogExp2(0xb26d5c, 0.00175);
-      sunLight.color.setHex(0xf4aa68);
-      sunLight.intensity = 2.15;
-      sunLight.position.set(190, 66, -180);
-      hemiLight.color.setHex(0xf0bc90);
-      hemiLight.groundColor.setHex(0x2d2635);
-      hemiLight.intensity = 0.78;
-      rimLight.color.setHex(0xf4b67c);
-      rimLight.intensity = 0.68;
+    // Per-circuit atmospheric biome color grading for maximum visual identity across all 5 tracks!
+    const biomeFogSunset: Record<CircuitId, number> = {
+      'apex-gp': 0xb26d5c,
+      'desert-canyon': 0xc87446,
+      'drift-docks': 0x866873,
+      'kyoto-alpine': 0xb56d6f,
+      'monaco-skyline': 0xa86f6d,
+    };
+    const biomeFogDay: Record<CircuitId, number> = {
+      'apex-gp': 0xb8dcf5,
+      'desert-canyon': 0xdfd0bc,
+      'drift-docks': 0xb6cad8,
+      'kyoto-alpine': 0xc2def4,
+      'monaco-skyline': 0xb0d9f6,
+    };
+    const biomeFogNight: Record<CircuitId, number> = {
+      'apex-gp': 0x060b18,
+      'desert-canyon': 0x100b12,
+      'drift-docks': 0x07121e,
+      'kyoto-alpine': 0x090b1a,
+      'monaco-skyline': 0x061022,
+    };
 
-      // Dry textured matte asphalt in Sunset!
+    if (theme === 'sunset') {
+      targetScene.fog = new THREE.FogExp2(biomeFogSunset[circuitId], circuitId === 'desert-canyon' ? 0.0016 : 0.00155);
+      sunLight.color.setHex(circuitId === 'desert-canyon' ? 0xffa654 : 0xf6b270);
+      sunLight.intensity = 2.35;
+      sunLight.position.set(190, 68, -180);
+      hemiLight.color.setHex(0xf2c298);
+      hemiLight.groundColor.setHex(0x312838);
+      hemiLight.intensity = 0.86;
+      rimLight.color.setHex(0xf5be86);
+      rimLight.intensity = 0.78;
+
+      // Dry textured matte asphalt with subtle grazing sunset highlight
       asphaltMat.roughnessMap = textures.asphaltRoughDry;
-      asphaltMat.envMapIntensity = 0.32;
+      asphaltMat.envMapIntensity = 0.4;
       asphaltMat.needsUpdate = true;
 
-      bulbMatShared.emissiveIntensity = 1.05;
-      poolMat.opacity = 0.14;
-      underRoofStripMat.emissiveIntensity = 0.5;
-      towerMat.emissiveIntensity = 0.4;
-      bayMat.emissiveIntensity = 0.28;
-      ledBoardMats.forEach((m) => (m.emissiveIntensity = 0.22));
-      lampLights.forEach((l) => (l.intensity = 20));
+      bulbMatShared.emissiveIntensity = 1.1;
+      poolMat.opacity = 0.16;
+      underRoofStripMat.emissiveIntensity = 0.55;
+      towerMat.emissiveIntensity = 0.45;
+      bayMat.emissiveIntensity = 0.32;
+      ledBoardMats.forEach((m) => (m.emissiveIntensity = 0.24));
+      lampLights.forEach((l) => (l.intensity = 24));
       groundMat.color.setHex(biome.groundSunsetHex);
     } else if (theme === 'day') {
-      targetScene.fog = new THREE.FogExp2(0xb8dcf5, 0.00125);
-      sunLight.color.setHex(0xfff4df);
-      sunLight.intensity = 2.45;
+      targetScene.fog = new THREE.FogExp2(biomeFogDay[circuitId], 0.00115);
+      sunLight.color.setHex(0xfff6e5);
+      sunLight.intensity = 2.65;
       sunLight.position.set(120, 210, 90);
-      hemiLight.color.setHex(0xc4e3ff);
-      hemiLight.groundColor.setHex(0x4b5c3b);
-      hemiLight.intensity = 0.88;
+      hemiLight.color.setHex(0xcbe8ff);
+      hemiLight.groundColor.setHex(0x4c5d40);
+      hemiLight.intensity = 0.94;
       rimLight.color.setHex(0xffffff);
-      rimLight.intensity = 0.38;
+      rimLight.intensity = 0.45;
 
-      // Dry textured matte asphalt in Day!
+      // Dry textured matte asphalt in Day
       asphaltMat.roughnessMap = textures.asphaltRoughDry;
-      asphaltMat.envMapIntensity = 0.26;
+      asphaltMat.envMapIntensity = 0.32;
       asphaltMat.needsUpdate = true;
 
       bulbMatShared.emissiveIntensity = 0.1;
       poolMat.opacity = 0.0;
       underRoofStripMat.emissiveIntensity = 0.08;
-      towerMat.emissiveIntensity = 0.12;
+      towerMat.emissiveIntensity = 0.14;
       bayMat.emissiveIntensity = 0.1;
       ledBoardMats.forEach((m) => (m.emissiveIntensity = 0.08));
       lampLights.forEach((l) => (l.intensity = 0));
       groundMat.color.setHex(biome.groundDayHex);
     } else {
-      targetScene.fog = new THREE.FogExp2(0x060b18, 0.0028);
-      sunLight.color.setHex(0x5b7fc4);
-      sunLight.intensity = 0.5;
+      targetScene.fog = new THREE.FogExp2(biomeFogNight[circuitId], 0.00245);
+      sunLight.color.setHex(0x638cd6);
+      sunLight.intensity = 0.58;
       sunLight.position.set(-140, 108, 140);
-      hemiLight.color.setHex(0x162447);
-      hemiLight.groundColor.setHex(0x05070c);
-      hemiLight.intensity = 0.44;
+      hemiLight.color.setHex(0x1b2d56);
+      hemiLight.groundColor.setHex(0x060912);
+      hemiLight.intensity = 0.52;
       rimLight.color.setHex(0x38bdf8);
-      rimLight.intensity = 0.72;
+      rimLight.intensity = 0.82;
 
-      // Slightly damp grainy sheen on asphalt in Night!
+      // Slightly damp grainy sheen on asphalt at Night for rich streetlamp reflections
       asphaltMat.roughnessMap = textures.asphaltRoughNight;
-      asphaltMat.envMapIntensity = 0.65;
+      asphaltMat.envMapIntensity = 0.76;
       asphaltMat.needsUpdate = true;
 
-      bulbMatShared.emissiveIntensity = 2.6;
-      poolMat.opacity = 0.34;
-      underRoofStripMat.emissiveIntensity = 1.25;
-      towerMat.emissiveIntensity = 0.75;
-      bayMat.emissiveIntensity = 0.55;
-      // MAX 0.35 emissiveIntensity on sponsor boards so crisp & readable at night without glare!
+      bulbMatShared.emissiveIntensity = 2.65;
+      poolMat.opacity = 0.36;
+      underRoofStripMat.emissiveIntensity = 1.3;
+      towerMat.emissiveIntensity = 0.8;
+      bayMat.emissiveIntensity = 0.58;
       ledBoardMats.forEach((m) => (m.emissiveIntensity = 0.35));
-      lampLights.forEach((l) => (l.intensity = 125));
+      lampLights.forEach((l) => (l.intensity = 135));
       groundMat.color.setHex(biome.groundNightHex);
     }
 
@@ -1237,7 +1259,7 @@ export function buildCircuitEnvironment(
     applyTheme,
     setCountdownLights,
     setShowroomMode,
-    update: (dt: number, timeSec: number) => glbAssets.update(dt, timeSec),
+    update: (dt: number, timeSec: number, excitement = 0.35) => glbAssets.update(dt, timeSec, excitement),
     dispose: () => {
       group.remove(glbAssets.group);
       glbAssets.dispose();

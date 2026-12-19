@@ -55,12 +55,15 @@ export class RacingAudio {
   private evFilter: BiquadFilterNode | null = null;
   private evGain: GainNode | null = null;
 
-  // Tire screech & Nitro layers
+  // Tire screech, Nitro & Stadium Crowd Cheering layers
   private screechGain: GainNode | null = null;
   private screechFilter: BiquadFilterNode | null = null;
   private nitroGain: GainNode | null = null;
   private nitroFilter: BiquadFilterNode | null = null;
   private nitroSubOsc: OscillatorNode | null = null;
+  private crowdGain: GainNode | null = null;
+  private crowdFilterLow: BiquadFilterNode | null = null;
+  private crowdFilterHigh: BiquadFilterNode | null = null;
 
   private profile: EngineSoundProfile = getEngineSoundProfile(1);
   private previewUntilMs = 0;
@@ -323,6 +326,39 @@ export class RacingAudio {
       this.nitroSubOsc = nitroSub;
       this.nitroGain = nitroGain;
 
+      // 6. Stadium Crowd Cheering Ambience (dual vocal-formant filtered noise bed)
+      const crowdSrc = ctx.createBufferSource();
+      crowdSrc.buffer = noiseBuf;
+      crowdSrc.loop = true;
+
+      const crowdFilterLow = ctx.createBiquadFilter();
+      crowdFilterLow.type = 'bandpass';
+      crowdFilterLow.frequency.value = 620;
+      crowdFilterLow.Q.value = 1.6;
+
+      const crowdFilterHigh = ctx.createBiquadFilter();
+      crowdFilterHigh.type = 'bandpass';
+      crowdFilterHigh.frequency.value = 1580;
+      crowdFilterHigh.Q.value = 2.1;
+
+      const crowdHighMix = ctx.createGain();
+      crowdHighMix.gain.value = 0.52;
+
+      const crowdGain = ctx.createGain();
+      crowdGain.gain.value = 0.0;
+
+      crowdSrc.connect(crowdFilterLow);
+      crowdSrc.connect(crowdFilterHigh);
+      crowdFilterLow.connect(crowdGain);
+      crowdFilterHigh.connect(crowdHighMix);
+      crowdHighMix.connect(crowdGain);
+      crowdGain.connect(master);
+      crowdSrc.start();
+
+      this.crowdFilterLow = crowdFilterLow;
+      this.crowdFilterHigh = crowdFilterHigh;
+      this.crowdGain = crowdGain;
+
       this.initialized = true;
       this.applyProfileNodes();
     } catch {
@@ -526,6 +562,7 @@ export class RacingAudio {
     driftAngleDeg: number;
     nitroActive: boolean;
     speedKmh: number;
+    crowdLevel?: number;
   }): void {
     if (!this.initialized || !this.ctx) return;
 
@@ -548,7 +585,16 @@ export class RacingAudio {
     if (!params.active) {
       this.screechGain?.gain.setTargetAtTime(0, now, 0.05);
       this.nitroGain?.gain.setTargetAtTime(0, now, 0.05);
+      this.crowdGain?.gain.setTargetAtTime(0, now, 0.14);
       return;
+    }
+
+    // Stadium crowd cheer ambience swells when cars rush past the grandstands
+    if (this.crowdGain && this.crowdFilterLow && this.crowdFilterHigh) {
+      const lvl = Math.max(0, Math.min(1, params.crowdLevel ?? 0));
+      this.crowdGain.gain.setTargetAtTime(lvl * 0.16, now, 0.12);
+      this.crowdFilterLow.frequency.setTargetAtTime(540 + lvl * 280, now, 0.15);
+      this.crowdFilterHigh.frequency.setTargetAtTime(1420 + lvl * 540, now, 0.15);
     }
 
     // Tire screech proportional to drift angle
@@ -739,6 +785,49 @@ export class RacingAudio {
       osc.start(start);
       osc.stop(start + (isFinish ? 0.44 : 0.26));
     });
+  }
+
+  /**
+   * One-shot stadium crowd roar swell for race starts, best laps, final lap, and finish celebrations.
+   */
+  public playCrowdCheerSwell(intensity = 0.8): void {
+    if (!this.initialized || !this.ctx || !this.masterGain || !this.noiseBuf || this.muted) return;
+    const now = this.ctx.currentTime;
+    const lvl = Math.max(0.25, Math.min(1, intensity));
+    const dur = 1.9 + lvl * 0.7;
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    src.loop = true;
+
+    const bp1 = this.ctx.createBiquadFilter();
+    bp1.type = 'bandpass';
+    bp1.frequency.setValueAtTime(520, now);
+    bp1.frequency.exponentialRampToValueAtTime(1080, now + 0.45);
+    bp1.frequency.exponentialRampToValueAtTime(640, now + dur);
+    bp1.Q.value = 1.4;
+
+    const bp2 = this.ctx.createBiquadFilter();
+    bp2.type = 'bandpass';
+    bp2.frequency.setValueAtTime(1350, now);
+    bp2.frequency.exponentialRampToValueAtTime(2250, now + 0.5);
+    bp2.frequency.exponentialRampToValueAtTime(1450, now + dur);
+    bp2.Q.value = 2.0;
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.22 * lvl, now + 0.32);
+    g.gain.setValueAtTime(0.2 * lvl, now + dur * 0.55);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+    src.connect(bp1);
+    src.connect(bp2);
+    bp1.connect(g);
+    bp2.connect(g);
+    g.connect(this.masterGain);
+
+    src.start(now);
+    src.stop(now + dur + 0.05);
   }
 
   public dispose(): void {

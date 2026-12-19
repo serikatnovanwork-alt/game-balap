@@ -279,7 +279,7 @@ export function createSportsCar(params: {
     polygonOffsetUnits: -2,
   });
   const shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
-  shadowMesh.position.y = 0.032;
+  shadowMesh.position.y = 0.046;
   root.add(shadowMesh);
 
   const bodyGroup = new THREE.Group();
@@ -1020,6 +1020,7 @@ export function createSportsCar(params: {
       rimFinish: params.rimFinish,
       isPlayer: params.isPlayer,
       maxAnisotropy: params.maxAnisotropy,
+      textures,
     })
       .then((instance) => {
         if (disposed) return;
@@ -1027,6 +1028,13 @@ export function createSportsCar(params: {
 
         for (const n of proceduralBodyNodes) n.visible = false;
         for (const n of proceduralWheelNodes) n.visible = false;
+
+        // Tailor contact shadow footprint to this exact luxury car's real dimensions
+        shadowMesh.scale.set(
+          (instance.footprintWidth * 1.48) / 3.45,
+          1,
+          (instance.footprintLength * 1.28) / 6.25,
+        );
 
         bodyGroup.add(instance.bodyRoot);
         root.add(instance.wheelsRoot);
