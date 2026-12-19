@@ -1,6 +1,37 @@
-import type { CockpitProfile } from './cockpitProfiles';
+/**
+ * =============================================================================
+ *  POV / TRIK ANIMATOR — Rig Kepala & Mata Vestibular (Head/Eye Rig)
+ * =============================================================================
+ *
+ *  Modul ini adalah "aktor" di kursi pembalap: semua gerakan kepala pembalap
+ *  diatur di sini memakai kaidah animasi klasik (Thomas & Johnston,
+ *  "Disney Animation: The Illusion of Life", 1981):
+ *
+ *  • ANTICIPATION (antisipasi)   — mata MENDAHULUI mobil saat masuk tikungan:
+ *                                   "look-to-apex gaze", kepala menoleh ke titik
+ *                                   apex sebelum badan mobil selesai berbelok.
+ *  • FOLLOW-THROUGH (tindak lanjut) — tendangan momentum persneling: badan
+ *                                   terdorong ke belakang saat upshift, lalu
+ *                                   pegas mengembalikannya secara perlahan.
+ *  • SECONDARY MOTION            — goyangan harmonik mesin, getaran kerb, dan
+ *                                   napas halus (breathing) sebagai gerakan
+ *                                   sekunder di atas gerakan utama.
+ *  • SLOW-IN / SLOW-OUT          — semua gerak melewati pegas orde-2
+ *                                   (lihat pov/math/springs.ts) sehingga mulai
+ *                                   dan berhenti secara organik, tidak linier.
+ *
+ *  Dasar matematika: model massa-redam orde-2 yang diintegrasikan secara
+ *  semi-implicit (symplectic) Euler + deret Fourier getaran mesin
+ *  (pov/math/harmonics.ts). Output dipakai CameraDirector untuk memosisikan
+ *  mata kamera dan oleh cockpitView untuk menganimasikan setir & pedal.
+ */
 
-export interface HeadPhysicsInput {
+import type { CockpitProfile } from '../cockpitProfiles';
+import { engineHarmonic, engineVibrationAmplitude } from '../math/harmonics';
+import { applySpringImpulse, createSpringState, stepSpring, type SpringState } from '../math/springs';
+import { clamp } from '../math/easing';
+
+export interface HeadRigInput {
   dt: number;
   speedMs: number;
   maxSpeedMs: number;
@@ -17,7 +48,7 @@ export interface HeadPhysicsInput {
   timeSec: number;
 }
 
-export interface HeadPhysicsOutput {
+export interface HeadRigOutput {
   /** Local lateral offset of driver's eye (m) relative to car centerline */
   eyeOffsetX: number;
   /** Local height of driver's eye (m) above ground */
@@ -48,13 +79,10 @@ export interface HeadPhysicsOutput {
  * via semi-implicit (symplectic) Euler integration, which preserves energy bounds
  * and remains unconditionally stable across 30..144Hz frame intervals.
  */
-export class CockpitHeadSpring {
-  private latPos = 0;
-  private latVel = 0;
-  private fwdPos = 0;
-  private fwdVel = 0;
-  private vertPos = 0;
-  private vertVel = 0;
+export class HeadRig {
+  private lat: SpringState = createSpringState();
+  private fwd: SpringState = createSpringState();
+  private vert: SpringState = createSpringState();
   private apexYaw = 0;
   private apexVel = 0;
   private rightPaddle = 0;
@@ -62,12 +90,12 @@ export class CockpitHeadSpring {
   private prevSpeedMs = 0;
 
   public reset(): void {
-    this.latPos = 0;
-    this.latVel = 0;
-    this.fwdPos = 0;
-    this.fwdVel = 0;
-    this.vertPos = 0;
-    this.vertVel = 0;
+    this.lat.pos = 0;
+    this.lat.vel = 0;
+    this.fwd.pos = 0;
+    this.fwd.vel = 0;
+    this.vert.pos = 0;
+    this.vert.vel = 0;
     this.apexYaw = 0;
     this.apexVel = 0;
     this.rightPaddle = 0;
@@ -75,12 +103,21 @@ export class CockpitHeadSpring {
     this.prevSpeedMs = 0;
   }
 
-  public step(profile: CockpitProfile, input: HeadPhysicsInput, out: HeadPhysicsOutput): HeadPhysicsOutput {
+  /**
+   * Tric animator "impulse": hantaman tabrakan / hentakan keras dipompakan
+   * sebagai kecepatan awal pegas kepala — muncul sebagai tendangan kamera
+   * yang memudar natural (follow-through), bukan getaran kaku.
+   */
+  public addImpact(intensity: number): void {
+    const k = clamp(intensity, 0, 1);
+    applySpringImpulse(this.vert, -k * 0.9);
+    applySpringImpulse(this.fwd, k * 0.7);
+    applySpringImpulse(this.lat, (Math.random() - 0.5) * k * 0.8);
+  }
+
+  public step(profile: CockpitProfile, input: HeadRigInput, out: HeadRigOutput): HeadRigOutput {
     const dt = Math.max(0.001, Math.min(0.04, input.dt));
     const s = profile.suspension;
-    const wn = s.omegaN;
-    const wn2 = wn * wn;
-    const twoZetaWn = 2 * s.dampingRatio * wn;
 
     // 1. Longitudinal acceleration (m/s^2) -> seat push-back & brake dive
     const longAccel = Math.max(-28, Math.min(28, (input.speedMs - this.prevSpeedMs) / dt));
@@ -89,10 +126,10 @@ export class CockpitHeadSpring {
     // Gear-shift momentum kick (animator anticipation/follow-through)
     if (input.didShift) {
       if (input.shiftDirection >= 0) {
-        this.fwdVel -= s.shiftKickStrength * 14.0;
+        this.fwd.vel -= s.shiftKickStrength * 14.0;
         this.rightPaddle = 1.0;
       } else {
-        this.fwdVel += s.shiftKickStrength * 10.0;
+        this.fwd.vel += s.shiftKickStrength * 10.0;
         this.leftPaddle = 1.0;
       }
     }
@@ -119,17 +156,14 @@ export class CockpitHeadSpring {
     const vertTarget = Math.max(-0.03, Math.min(0.035, Math.abs(input.bodyPitch) * 0.035 + kerbBump));
 
     // Symplectic Euler integration for 3-DOF head spring
-    const latAcc = wn2 * (latTarget - this.latPos) - twoZetaWn * this.latVel;
-    this.latVel += latAcc * dt;
-    this.latPos = Math.max(-0.09, Math.min(0.09, this.latPos + this.latVel * dt));
+    stepSpring(this.lat, latTarget, { omegaN: s.omegaN, dampingRatio: s.dampingRatio }, dt);
+    this.lat.pos = clamp(this.lat.pos, -0.09, 0.09);
 
-    const fwdAcc = wn2 * (fwdTarget - this.fwdPos) - twoZetaWn * this.fwdVel;
-    this.fwdVel += fwdAcc * dt;
-    this.fwdPos = Math.max(-0.085, Math.min(0.075, this.fwdPos + this.fwdVel * dt));
+    stepSpring(this.fwd, fwdTarget, { omegaN: s.omegaN, dampingRatio: s.dampingRatio }, dt);
+    this.fwd.pos = clamp(this.fwd.pos, -0.085, 0.075);
 
-    const vertAcc = wn2 * 1.2 * (vertTarget - this.vertPos) - twoZetaWn * 1.1 * this.vertVel;
-    this.vertVel += vertAcc * dt;
-    this.vertPos = Math.max(-0.045, Math.min(0.045, this.vertPos + this.vertVel * dt));
+    stepSpring(this.vert, vertTarget, { omegaN: s.omegaN * 1.1, dampingRatio: s.dampingRatio * 1.05 }, dt);
+    this.vert.pos = clamp(this.vert.pos, -0.045, 0.045);
 
     // 3. Look-to-Apex Gaze Anticipation (combines steering input + drift slip angle)
     const driftLook = input.drifting ? Math.max(-0.08, Math.min(0.08, -input.lateralSpeed * 0.008)) : 0;
@@ -143,22 +177,26 @@ export class CockpitHeadSpring {
     this.apexYaw = Math.max(-s.maxApexYaw * 1.15, Math.min(s.maxApexYaw * 1.15, this.apexYaw + this.apexVel * dt));
 
     // 4. Engine Fourier Harmonic Micro-Vibration (idle roughness + redline buzz; silent on EVs)
-    const harmonic =
-      Math.sin(input.timeSec * (28 + input.rpmNorm * 95)) * 0.65 +
-      Math.sin(input.timeSec * (61 + input.rpmNorm * 145)) * 0.35;
-    const vibAmp = s.engineVibration * (0.35 + input.rpmNorm * 0.85);
+    const harmonic = engineHarmonic(input.timeSec, input.rpmNorm);
+    const vibAmp = engineVibrationAmplitude(s.engineVibration, input.rpmNorm);
     const kerbWheelKick = input.onKerb && Math.abs(input.speedMs) > 8
       ? Math.sin(input.timeSec * 46) * 0.055
       : 0;
 
     // 5. Vestibular Horizon-Lock Roll & Dynamic FOV
     const cameraRollRad = -input.bodyRoll * (1 - s.horizonLockRatio) * 0.52;
-    const lookPitchRad = Math.max(-0.06, Math.min(0.06, input.bodyPitch * 0.38 - this.fwdPos * 0.25));
+    const lookPitchRad = Math.max(-0.06, Math.min(0.06, input.bodyPitch * 0.38 - this.fwd.pos * 0.25));
     const fovDeg = profile.baseFov + speedNorm * profile.speedFovBoost + (input.nitroActive ? 6.5 : 0);
 
-    out.eyeOffsetX = profile.driverX + this.latPos;
-    out.eyeOffsetY = profile.eyeHeight + this.vertPos;
-    out.eyeOffsetZ = profile.eyeForward + this.fwdPos;
+    // 6. Secondary motion: "napas" pembalap — micro-sway sinusoidal di kursi
+    //    (amplitude milimeter, frekuensi ~0.25 Hz) supaya POV terasa hidup,
+    //    bukan patung yang dikunci ke sasis.
+    const breathX = Math.sin(input.timeSec * 1.6) * 0.0022;
+    const breathY = Math.sin(input.timeSec * 1.1 + 1.2) * 0.0018;
+
+    out.eyeOffsetX = profile.driverX + this.lat.pos + breathX;
+    out.eyeOffsetY = profile.eyeHeight + this.vert.pos + breathY;
+    out.eyeOffsetZ = profile.eyeForward + this.fwd.pos;
     out.apexYawRad = this.apexYaw;
     out.cameraRollRad = cameraRollRad;
     out.lookPitchRad = lookPitchRad;
@@ -171,7 +209,7 @@ export class CockpitHeadSpring {
   }
 }
 
-export function createHeadPhysicsOutput(): HeadPhysicsOutput {
+export function createHeadRigOutput(): HeadRigOutput {
   return {
     eyeOffsetX: -0.34,
     eyeOffsetY: 1.06,
@@ -186,3 +224,8 @@ export function createHeadPhysicsOutput(): HeadPhysicsOutput {
     cabinBuzzY: 0,
   };
 }
+
+// ── Alias kompatibilitas untuk kode lama / test lama ─────────────────────────
+export type HeadPhysicsInput = HeadRigInput;
+export type HeadPhysicsOutput = HeadRigOutput;
+export const createHeadPhysicsOutput = createHeadRigOutput;

@@ -1,4 +1,4 @@
-import type { LuxuryCarCategory, LuxuryCarSpec } from './carCatalog';
+import type { LuxuryCarCategory, LuxuryCarSpec } from '../carCatalog';
 
 export type CockpitArchetype =
   | 'formula-open'
