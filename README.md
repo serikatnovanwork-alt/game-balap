@@ -7,6 +7,25 @@ audio Web Audio, dan Pit Studio AI.
 Dokumentasi sistem POV (4 pendekatan: matematika, trik animator, jurnal
 grafika komputer, arsitektur engine): [`src/game/pov/README.md`](src/game/pov/README.md)
 
+## ⬇️ Download Game (Windows)
+
+### [👉 Klik di sini untuk mengunduh ApexHorizon.exe (±88 MB)](https://github.com/serikatnovanwork-alt/game-balap/raw/main/release/ApexHorizon.exe)
+
+> **Windows 64-bit · tanpa install · double-click untuk langsung main.**
+
+Cara pakai:
+1. Klik link di atas untuk mengunduh `ApexHorizon.exe`
+   (alternatif: buka folder [`release/`](release/) lalu klik **Download**).
+2. **Double-click** file hasil unduhan — game terbuka di jendela aplikasi.
+3. Jika muncul peringatan **Windows SmartScreen**: pilih
+   **"Info lainnya" → "Tetap jalankan"** (file belum ditandatangani, wajar
+   untuk aplikasi personal).
+4. Saat bermain, ada ikon kecil di **system tray** (dekat jam) untuk
+   membuka kembali atau keluar dari game.
+
+Fitur: POV kursi pembalap (setir + tangan sarung tangan, dasbor hidup,
+kaca spion virtual), fisika Simcade, drift, lawan AI, audio Web Audio.
+
 ## Menjalankan (development)
 
 ```bash
