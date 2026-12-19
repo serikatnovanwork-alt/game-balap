@@ -151,8 +151,9 @@ export class RacingEngine {
 
     // Track, PBR procedural textures, circuit architecture, pooled effects, audio
     this.track = buildTrackData();
-    this.textures = createProceduralTextures(this.renderer.capabilities.getMaxAnisotropy());
-    this.circuit = buildCircuitEnvironment(this.scene, this.track, this.textures, this.isSoftwareGl);
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    this.textures = createProceduralTextures(maxAniso);
+    this.circuit = buildCircuitEnvironment(this.scene, this.track, this.textures, this.isSoftwareGl, maxAniso);
     this.effects = new RaceEffectsPool(this.scene, this.textures.softParticle);
     this.audio = new RacingAudio();
 

@@ -3,6 +3,7 @@ import type { ProceduralTextures } from './textures';
 import { createSkyTexture } from './textures';
 import { headingToAngle } from './trackMath';
 import type { TimeTheme, TrackData } from './types';
+import { loadCircuitGlbAssets } from './circuitAssets';
 
 export interface CircuitEnvironment {
   group: THREE.Group;
@@ -225,9 +226,13 @@ export function buildCircuitEnvironment(
   track: TrackData,
   textures: ProceduralTextures,
   isSoftwareGl: boolean,
+  maxAnisotropy = 4,
 ): CircuitEnvironment {
   const group = new THREE.Group();
   scene.add(group);
+  // Holds procedural hero structures as instant fallback until local GLB assets load
+  const fallbackGroup = new THREE.Group();
+  group.add(fallbackGroup);
 
   const skyTexCache: Partial<Record<TimeTheme, THREE.CanvasTexture>> = {};
 
@@ -480,13 +485,19 @@ export function buildCircuitEnvironment(
   };
 
   const startGantry = buildOverheadBridge(0, 0, true);
+  fallbackGroup.add(startGantry);
+
+  // Persistent F1 5-red-light countdown pod hanging cleanly beneath the real GLB start gantry truss
+  const lightsRig = new THREE.Group();
+  lightsRig.position.set(s0.x, 0, s0.z);
+  lightsRig.rotation.y = headingToAngle(s0.tx, s0.tz);
   const gantryLights: THREE.MeshStandardMaterial[] = [];
   const podHousing = new THREE.Mesh(
     new THREE.BoxGeometry(7.2, 1.25, 0.85),
     new THREE.MeshStandardMaterial({ color: 0x090c12, metalness: 0.55, roughness: 0.45 }),
   );
-  podHousing.position.set(0, 6.85, 0.6);
-  startGantry.add(podHousing);
+  podHousing.position.set(0, 8.02, 0.45);
+  lightsRig.add(podHousing);
 
   const bulbGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.16, 16);
   bulbGeo.rotateX(Math.PI / 2);
@@ -500,11 +511,11 @@ export function buildCircuitEnvironment(
       toneMapped: false,
     });
     const bulb = new THREE.Mesh(bulbGeo, mat);
-    bulb.position.set((i - 2) * 1.35, 6.85, 1.06);
-    startGantry.add(bulb);
+    bulb.position.set((i - 2) * 1.35, 8.02, 0.92);
+    lightsRig.add(bulb);
     gantryLights.push(mat);
   }
-  group.add(startGantry);
+  group.add(lightsRig);
 
   // Additional Sector Overhead Sponsor Bridge
   group.add(buildOverheadBridge(Math.floor(track.samples.length * 0.38), 3, false));
@@ -743,8 +754,8 @@ export function buildCircuitEnvironment(
     }
     return gs;
   };
-  group.add(createGrandstand(-30, -34, 0));
-  group.add(createGrandstand(-30, -96, 0));
+  fallbackGroup.add(createGrandstand(-30, -34, 0));
+  fallbackGroup.add(createGrandstand(-30, -96, 0));
 
   if (specCoords.length > 0) {
     const specGeo = new THREE.BoxGeometry(0.54, 0.88, 0.68);
@@ -761,7 +772,7 @@ export function buildCircuitEnvironment(
     });
     if (specInst.instanceColor) specInst.instanceColor.needsUpdate = true;
     specInst.computeBoundingSphere();
-    group.add(specInst);
+    fallbackGroup.add(specInst);
   }
 
   // Race Control Tower
@@ -787,9 +798,9 @@ export function buildCircuitEnvironment(
   const towerCap = new THREE.Mesh(new THREE.BoxGeometry(10.2, 0.8, 12.2), standRoofMat);
   towerCap.position.set(-1.2, 21.0, 0);
   towerGroup.add(towerCap);
-  group.add(towerGroup);
+  fallbackGroup.add(towerGroup);
 
-  // Paddock / Pit Garage Building
+  // Paddock / Pit Garage Building (fallback until GLB loads)
   const pitBuilding = new THREE.Group();
   pitBuilding.position.set(30, 0, -58);
   const pitBody = new THREE.Mesh(new THREE.BoxGeometry(10.5, 7.6, 56), towerBaseMat);
@@ -821,7 +832,7 @@ export function buildCircuitEnvironment(
   const pitCanopy = new THREE.Mesh(new THREE.BoxGeometry(12.2, 0.5, 58), standRoofMat);
   pitCanopy.position.set(-0.6, 7.7, 0);
   pitBuilding.add(pitCanopy);
-  group.add(pitBuilding);
+  fallbackGroup.add(pitBuilding);
 
   // 13. Hooded Downward-Facing Circuit Street Lamps + Subtle Light Pools
   const lampBulbMats: THREE.MeshStandardMaterial[] = [];
@@ -916,7 +927,9 @@ export function buildCircuitEnvironment(
     const z = -90 + Math.sin(ang) * rad;
 
     let tooClose = false;
-    if (x > -46 && x < 46 && z > -135 && z < 45) tooClose = true;
+    // Keep grandstands, pit garages, control tower, paddock village & Drift Bowl stand clear of trees
+    if (x > -64 && x < 84 && z > -152 && z < 45) tooClose = true;
+    if (x > 276 && x < 336 && z > 66 && z < 130) tooClose = true;
     if (!tooClose) {
       for (let i = 0; i < track.samples.length; i += 4) {
         const s = track.samples[i];
@@ -1062,6 +1075,15 @@ export function buildCircuitEnvironment(
   scene.add(showroomFillLight);
   scene.add(showroomFillLight.target);
 
+  // Load locally downloaded real 3D circuit GLB models (gantry, grandstands, pit garages, control tower, paddock village, marshal posts, floodlights)
+  const glbAssets = loadCircuitGlbAssets({
+    sceneGroup: group,
+    fallbackGroup,
+    track,
+    maxAnisotropy,
+    initialTheme: 'sunset',
+  });
+
   const applyTheme = (theme: TimeTheme, targetScene: THREE.Scene): THREE.CanvasTexture => {
     if (!skyTexCache[theme]) {
       skyTexCache[theme] = createSkyTexture(theme);
@@ -1146,6 +1168,7 @@ export function buildCircuitEnvironment(
     }
 
     nightStars.visible = theme === 'night';
+    glbAssets.applyTheme(theme);
     return skyTex;
   };
 
@@ -1177,6 +1200,7 @@ export function buildCircuitEnvironment(
     setCountdownLights,
     setShowroomMode,
     dispose: () => {
+      glbAssets.dispose();
       Object.values(skyTexCache).forEach((t) => t?.dispose());
       group.traverse((obj) => {
         if ((obj as THREE.Mesh).isMesh) {

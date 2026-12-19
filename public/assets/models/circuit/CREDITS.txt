@@ -1,0 +1,14 @@
+3D Circuit Assets Attribution (CC BY 4.0)
+=========================================
+
+Downloaded locally from https://vinish.dev/free-3d-models/racing-game-worlds/race-circuit-pit-lane
+License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+https://creativecommons.org/licenses/by/4.0/
+
+Included models:
+- "Covered Race Grandstand" (covered-race-grandstand.glb) by vinish.dev
+- "Pit Garage Block" (pit-garage-block.glb) by vinish.dev
+- "Race Control Tower" (race-control-tower.glb) by vinish.dev
+- "Start Finish Gantry" (start-finish-gantry.glb) by vinish.dev
+- "Race Circuit with Pit Lane" (race-circuit-pit-lane.glb) by vinish.dev
+  (extracted Marshal Posts, Light Masts, Team Trucks, Team Vans, Gazebos, Cabins, Tire Stacks)
