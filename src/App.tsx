@@ -1,0 +1,141 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useEffect, useRef, useState } from 'react';
+import { FinishModal, PauseModal } from './components/Modals';
+import { PitStudioDrawer } from './components/PitStudioDrawer';
+import { RaceHUD } from './components/RaceHUD';
+import { TitleScreen } from './components/TitleScreen';
+import { RacingEngine } from './game/RacingEngine';
+import { CAR_COLORS, type HudSnapshot, type RaceConfig, type TrackData } from './game/types';
+
+export default function App() {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<RacingEngine | null>(null);
+
+  const [config, setConfig] = useState<RaceConfig>({
+    playerColorId: CAR_COLORS[0].id,
+    totalLaps: 3,
+    theme: 'sunset',
+  });
+  const [hud, setHud] = useState<HudSnapshot | null>(null);
+  const [trackData, setTrackData] = useState<TrackData | null>(null);
+  const [pitStudioOpen, setPitStudioOpen] = useState(false);
+
+  useEffect(() => {
+    const el = mountRef.current;
+    if (!el) return;
+
+    const engine = new RacingEngine(el, (snapshot) => {
+      setHud(snapshot);
+    });
+    engineRef.current = engine;
+    setTrackData(engine.track);
+
+    // Support ?autostart=1 for instant entry into racing
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('autostart') === '1') {
+      engine.startRace(true);
+    }
+
+    return () => {
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, []);
+
+  const handleChangeConfig = (partial: Partial<RaceConfig>) => {
+    setConfig((prev) => {
+      const next = { ...prev, ...partial };
+      engineRef.current?.setConfig(partial);
+      return next;
+    });
+  };
+
+  const handleStartRace = () => {
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    engineRef.current?.startRace(false);
+  };
+
+  const handleRestartRace = () => {
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    engineRef.current?.startRace(false);
+  };
+
+  const handleMainMenu = () => {
+    engineRef.current?.goToTitle();
+  };
+
+  const handleTogglePause = () => {
+    engineRef.current?.togglePause();
+  };
+
+  const handleToggleMute = () => {
+    engineRef.current?.toggleMute();
+  };
+
+  const handleResetTrack = () => {
+    engineRef.current?.resetPlayerOnTrack();
+  };
+
+  const handleCycleCamera = () => {
+    engineRef.current?.cycleCamera();
+  };
+
+  return (
+    <main className="relative h-screen w-screen overflow-hidden bg-[#0b0d12]">
+      {/* Isolated WebGL canvas host — never unmounted on HUD state updates */}
+      <div ref={mountRef} className="fixed inset-0 z-0 h-full w-full" />
+
+      {hud?.phase === 'title' && (
+        <TitleScreen
+          config={config}
+          muted={hud.muted}
+          onChangeConfig={handleChangeConfig}
+          onStartRace={handleStartRace}
+          onToggleMute={handleToggleMute}
+          onOpenPitStudio={() => setPitStudioOpen(true)}
+        />
+      )}
+
+      {hud && trackData && (hud.phase === 'countdown' || hud.phase === 'playing') && (
+        <RaceHUD
+          hud={hud}
+          track={trackData}
+          onToggleMute={handleToggleMute}
+          onTogglePause={handleTogglePause}
+          onResetTrack={handleResetTrack}
+          onCycleCamera={handleCycleCamera}
+          onTouchInput={(p) => engineRef.current?.setTouchInput(p)}
+        />
+      )}
+
+      {hud?.phase === 'paused' && (
+        <PauseModal
+          onResume={handleTogglePause}
+          onRestart={handleRestartRace}
+          onMainMenu={handleMainMenu}
+        />
+      )}
+
+      {hud?.phase === 'finished' && (
+        <FinishModal
+          standings={hud.standings}
+          playerRaceTimeMs={hud.raceTimeMs}
+          playerBestLapMs={hud.bestLapMs}
+          onRestart={handleRestartRace}
+          onMainMenu={handleMainMenu}
+        />
+      )}
+
+      {pitStudioOpen && (
+        <PitStudioDrawer
+          onClose={() => setPitStudioOpen(false)}
+          onCaptureCarSnapshot={() => engineRef.current?.captureSnapshotDataUrl() ?? null}
+        />
+      )}
+    </main>
+  );
+}

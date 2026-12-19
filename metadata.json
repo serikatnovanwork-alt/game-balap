@@ -1,0 +1,6 @@
+{
+  "name": "Apex Horizon — Balapan Mobil 3D",
+  "description": "Game balapan mobil 3D prosedural dengan fisika Simcade, sistem drift, audio Web Audio API, lawan AI kompetitif, dan Pit Studio AI.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
