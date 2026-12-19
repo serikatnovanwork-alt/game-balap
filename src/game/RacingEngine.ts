@@ -851,6 +851,7 @@ export class RacingEngine {
       });
     }
 
+    this.circuit.update(dt, this.timeSec);
     this.renderScene();
 
     this.hudAccum += dt;

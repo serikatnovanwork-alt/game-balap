@@ -18,6 +18,7 @@ export interface CircuitEnvironment {
   applyTheme: (theme: TimeTheme, scene: THREE.Scene) => THREE.CanvasTexture;
   setCountdownLights: (step: number) => void;
   setShowroomMode: (active: boolean) => void;
+  update: (dt: number, timeSec: number) => void;
   dispose: () => void;
 }
 
@@ -1081,6 +1082,7 @@ export function buildCircuitEnvironment(
     fallbackGroup,
     track,
     maxAnisotropy,
+    isSoftwareGl,
     initialTheme: 'sunset',
   });
 
@@ -1199,6 +1201,7 @@ export function buildCircuitEnvironment(
     applyTheme,
     setCountdownLights,
     setShowroomMode,
+    update: (dt: number, timeSec: number) => glbAssets.update(dt, timeSec),
     dispose: () => {
       glbAssets.dispose();
       Object.values(skyTexCache).forEach((t) => t?.dispose());

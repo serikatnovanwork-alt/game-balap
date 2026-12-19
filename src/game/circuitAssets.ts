@@ -2,10 +2,12 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { headingToAngle } from './trackMath';
 import type { TimeTheme, TrackData } from './types';
+import { createSpectatorSystem } from './spectators';
 
 export interface LoadedCircuitAssets {
   group: THREE.Group;
   applyTheme: (theme: TimeTheme) => void;
+  update: (dt: number, timeSec: number) => void;
   dispose: () => void;
 }
 
@@ -173,13 +175,15 @@ export function loadCircuitGlbAssets(params: {
   fallbackGroup: THREE.Group;
   track: TrackData;
   maxAnisotropy: number;
+  isSoftwareGl: boolean;
   initialTheme: TimeTheme;
 }): LoadedCircuitAssets {
-  const { sceneGroup, fallbackGroup, track, maxAnisotropy } = params;
+  const { sceneGroup, fallbackGroup, track, maxAnisotropy, isSoftwareGl } = params;
   const assetGroup = new THREE.Group();
   assetGroup.name = 'ImportedCircuitAssets';
   sceneGroup.add(assetGroup);
 
+  const spectators = createSpectatorSystem(maxAnisotropy, isSoftwareGl);
   const emissiveTags: EmissiveTag[] = [];
   let currentTheme: TimeTheme = params.initialTheme;
   let disposed = false;
@@ -244,14 +248,15 @@ export function loadCircuitGlbAssets(params: {
     }
 
     // 2. Cable-Stayed Covered Red Race Grandstands (red terraced seats face +X onto main straight!)
+    const grandstandWrappers: Array<{ wrapper: THREE.Group; density: number; seed: number }> = [];
     if (standRes.status === 'fulfilled') {
       const node = findNode(standRes.value, 'Stand');
       if (node) {
         const standPlacements = [
-          { x: -34, z: -42, yaw: -Math.PI / 2, scale: 0.94 },
-          { x: -34, z: -112, yaw: -Math.PI / 2, scale: 0.94 },
+          { x: -34, z: -42, yaw: -Math.PI / 2, scale: 0.94, density: 0.72, seed: 101 },
+          { x: -34, z: -112, yaw: -Math.PI / 2, scale: 0.94, density: 0.65, seed: 202 },
           // Additional spectator grandstand overlooking the wide Drift Bowl exit
-          { x: 306, z: 98, yaw: Math.PI / 2, scale: 0.72 },
+          { x: 306, z: 98, yaw: Math.PI / 2, scale: 0.72, density: 0.52, seed: 303 },
         ];
         for (const p of standPlacements) {
           if (p.x > 50 && !isClearOfTrack(track, p.x, p.z, track.barrierOffset + 6)) continue;
@@ -261,12 +266,14 @@ export function loadCircuitGlbAssets(params: {
           stand.rotation.y = p.yaw;
           tuneMaterials(stand, maxAnisotropy, emissiveTags, true);
           assetGroup.add(stand);
+          grandstandWrappers.push({ wrapper: stand, density: p.density, seed: p.seed });
         }
         mountedAnyHero = true;
       }
     }
 
     // 3. Modern 2-Story Pit Garage Complex (right flank facing -X onto main straight)
+    const pitBlockWrappers: Array<{ wrapper: THREE.Group; index: number }> = [];
     if (pitRes.status === 'fulfilled') {
       const pitsNode = findNode(pitRes.value, 'Pits');
       if (pitsNode) {
@@ -275,7 +282,7 @@ export function loadCircuitGlbAssets(params: {
         const tyresANode = findNode(pitRes.value, 'TyresA');
         const tyresBNode = findNode(pitRes.value, 'TyresB');
 
-        for (const gz of [-46, -80]) {
+        [-46, -80].forEach((gz, pitIdx) => {
           const pitBlock = new THREE.Group();
           const pits = wrapGrounded(pitsNode, true);
           pitBlock.add(pits);
@@ -307,7 +314,8 @@ export function loadCircuitGlbAssets(params: {
           pitBlock.rotation.y = -Math.PI / 2; // Open garage bays face -X (toward track!)
           tuneMaterials(pitBlock, maxAnisotropy, emissiveTags, true);
           assetGroup.add(pitBlock);
-        }
+          pitBlockWrappers.push({ wrapper: pitBlock, index: pitIdx });
+        });
         mountedAnyHero = true;
       }
     }
@@ -439,13 +447,22 @@ export function loadCircuitGlbAssets(params: {
     }
 
     applyTheme(currentTheme);
+
+    // Populate real 3D spectators onto the newly mounted grandstands, pit balconies & start straight!
+    void spectators.loadAndPopulate({
+      grandstandWrappers,
+      pitBlockWrappers,
+      tracksideGroup: assetGroup,
+    });
   });
 
   return {
     group: assetGroup,
     applyTheme,
+    update: (dt: number, timeSec: number) => spectators.update(dt, timeSec),
     dispose: () => {
       disposed = true;
+      spectators.dispose();
       assetGroup.traverse((obj) => {
         if ((obj as THREE.Mesh).isMesh) {
           const m = obj as THREE.Mesh;
