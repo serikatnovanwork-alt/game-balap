@@ -1047,6 +1047,16 @@ export function createSportsCar(params: {
           disposeClonedGlbMaterials(instance);
           return;
         }
+        // Degradasi anggun: GLB "valid" tapi tanpa mesh tidak boleh menggantikan
+        // mobil prosedural — lempar agar .catch mempertahankan fallback terlihat.
+        let meshCount = 0;
+        instance.bodyRoot.traverse((o) => {
+          if ((o as THREE.Mesh).isMesh) meshCount++;
+        });
+        if (meshCount === 0) {
+          disposeClonedGlbMaterials(instance);
+          throw new Error('GLB tanpa mesh — memakai fallback prosedural');
+        }
         glbInstance = instance;
 
         for (const n of proceduralBodyNodes) n.visible = false;

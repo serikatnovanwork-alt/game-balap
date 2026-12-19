@@ -36,6 +36,7 @@ import {
   type ProceduralTextures,
 } from './textures';
 import { buildTrackData } from './trackMath';
+import { computeHeroCameraPose, computeHeroInitialPose } from './stability/animator/heroFraming';
 import {
   AI_ROSTER,
   CAR_COLORS,
@@ -210,7 +211,9 @@ export class RacingEngine {
     this.renderer.toneMappingExposure = 1.08;
     this.renderer.setClearColor(0x0b0d12, 1);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // PCFSoftShadowMap sudah dihapus pada versi three ini (hanya memicu warning);
+    // PCFShadowMap standar + bias yang di-tune di circuitScene sudah memadai.
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     const canvas = this.renderer.domElement;
     canvas.style.display = 'block';
@@ -819,8 +822,9 @@ export class RacingEngine {
   private updateCameraInstantForTitle(): void {
     const player = this.cars[0];
     if (!player) return;
-    this.camPos.set(player.x + 5.6, 1.95, player.z + 6.4);
-    this.camLook.set(player.x - 1.35, 0.85, player.z - 0.8);
+    const pose = computeHeroInitialPose(player.x, player.z);
+    this.camPos.set(pose.posX, pose.posY, pose.posZ);
+    this.camLook.set(pose.lookX, pose.lookY, pose.lookZ);
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camLook);
   }
@@ -852,44 +856,43 @@ export class RacingEngine {
       this.orbitAngle += dt * 0.2;
       const player = this.cars[0];
       if (player) {
-        const radius = 7.4;
-        // Shift camera target slightly left so the sculpted GT supercar shines cleanly center-right beside the garage panel
-        const focusX = player.x - 1.35;
-        const cx = player.x + Math.sin(this.orbitAngle) * radius;
-        const cz = player.z + Math.cos(this.orbitAngle) * radius;
-        const cy = 1.9 + Math.sin(this.timeSec * 0.35) * 0.22;
-        this.camera.position.set(cx, cy, cz);
-        this.camera.lookAt(focusX, 0.82, player.z - 0.5);
-        this.camera.fov = 45;
+        // Framing hero dijamin oleh stability/animator/heroFraming: pose selalu
+        // berhingga & ter-clamp — satu NaN tidak boleh meracuni matriks kamera.
+        const pose = computeHeroCameraPose(player.x, player.z, this.orbitAngle, this.timeSec);
+        this.camera.position.set(pose.posX, pose.posY, pose.posZ);
+        this.camera.lookAt(pose.lookX, pose.lookY, pose.lookZ);
+        this.camera.fov = pose.fov;
         this.camera.updateProjectionMatrix();
 
-        const sunOffX = this.config.theme === 'day' ? 50 : 95;
-        const sunOffY = this.config.theme === 'day' ? 110 : 48;
-        const sunOffZ = -90;
-        computeTexelSnappedShadowCoords(
-          player.x,
-          0,
-          player.z,
-          sunOffX,
-          sunOffY,
-          sunOffZ,
-          this.circuit.shadowHalfExtent,
-          this.circuit.shadowMapSize,
-          this._snappedShadow,
-        );
-        this.circuit.sunLight.target.position.set(
-          this._snappedShadow.targetX,
-          this._snappedShadow.targetY,
-          this._snappedShadow.targetZ,
-        );
-        this.circuit.sunLight.position.set(
-          this._snappedShadow.lightX,
-          this._snappedShadow.lightY,
-          this._snappedShadow.lightZ,
-        );
+        if (Number.isFinite(player.x) && Number.isFinite(player.z)) {
+          const sunOffX = this.config.theme === 'day' ? 50 : 95;
+          const sunOffY = this.config.theme === 'day' ? 110 : 48;
+          const sunOffZ = -90;
+          computeTexelSnappedShadowCoords(
+            player.x,
+            0,
+            player.z,
+            sunOffX,
+            sunOffY,
+            sunOffZ,
+            this.circuit.shadowHalfExtent,
+            this.circuit.shadowMapSize,
+            this._snappedShadow,
+          );
+          this.circuit.sunLight.target.position.set(
+            this._snappedShadow.targetX,
+            this._snappedShadow.targetY,
+            this._snappedShadow.targetZ,
+          );
+          this.circuit.sunLight.position.set(
+            this._snappedShadow.lightX,
+            this._snappedShadow.lightY,
+            this._snappedShadow.lightZ,
+          );
+        }
         // Showroom soft fill light follows camera side gently during Title orbit
-        this.circuit.showroomFillLight.position.set(cx + 2.5, cy + 4.2, cz + 2.5);
-        this.circuit.showroomFillLight.target.position.set(player.x, 0.72, player.z);
+        this.circuit.showroomFillLight.position.set(pose.posX + 2.5, pose.posY + 4.2, pose.posZ + 2.5);
+        this.circuit.showroomFillLight.target.position.set(pose.lookX + 1.35, 0.72, pose.lookZ + 0.5);
         this.circuit.setShowroomMode(true);
       }
 

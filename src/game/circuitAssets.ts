@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { createSpectatorSystem } from './spectators';
 import { headingToAngle } from './trackMath';
 import type { CircuitId, TimeTheme, TrackData } from './types';
+import { fetchValidatedGlb } from './stability/engine/assetSentinel';
 
 export interface LoadedCircuitAssets {
   group: THREE.Group;
@@ -25,7 +26,11 @@ const glbCache = new Map<string, Promise<THREE.Group>>();
 function loadCachedGlb(url: string): Promise<THREE.Group> {
   const existing = glbCache.get(url);
   if (existing) return existing;
-  const p = sharedLoader.loadAsync(url).then((gltf) => gltf.scene);
+  // Pipeline ter-diagnosis (stability/): validasi wadah glTF sebelum parse —
+  // byte tergadai ditolak, arsitektur fallback tetap terlihat.
+  const p = fetchValidatedGlb(url)
+    .then((buf) => sharedLoader.parseAsync(buf, ''))
+    .then((gltf) => gltf.scene);
   glbCache.set(url, p);
   return p;
 }

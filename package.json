@@ -28,6 +28,7 @@
     "ws": "^8.23.4"
   },
   "devDependencies": {
+    "@sparticuz/chromium": "^158.0.1",
     "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
@@ -39,11 +40,12 @@
     "electron-builder": "^26.18.0",
     "esbuild": "^0.25.0",
     "png-to-ico": "^3.0.2",
+    "puppeteer-core": "^26.3.0",
     "sharp": "^0.35.6",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2"
   },
   "main": "electron/main.cjs",
-  "description": "Apex Horizon \u2014 Game Balapan Mobil 3D (POV Kursi Pembalap)"
+  "description": "Apex Horizon — Game Balapan Mobil 3D (POV Kursi Pembalap)"
 }

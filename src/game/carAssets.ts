@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { fetchValidatedGlb } from './stability/engine/assetSentinel';
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
 import type { ProceduralTextures } from './textures';
 
@@ -254,10 +255,15 @@ function loadCarTemplate(key: CarModelKey): Promise<THREE.Group> {
 
   const spec = CAR_SPECS[key];
   const loader = getCarLoader();
-  const promise = loader.loadAsync(spec.url).then((gltf) => {
-    gltf.scene.updateMatrixWorld(true);
-    return gltf.scene;
-  });
+  // Pipeline ter-diagnosis (stability/): byte mentah → validasi wadah glTF → parse.
+  // Byte tergadai (race I/O / unduhan putus) DITOLAK dengan jelas, bukan di-parse
+  // menjadi mesh sampah yang bisa menyembunyikan mobil.
+  const promise = fetchValidatedGlb(spec.url)
+    .then((buf) => loader.parseAsync(buf, ''))
+    .then((gltf) => {
+      gltf.scene.updateMatrixWorld(true);
+      return gltf.scene;
+    });
   templatePromises.set(key, promise);
   return promise;
 }
