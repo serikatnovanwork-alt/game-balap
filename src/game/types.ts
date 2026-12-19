@@ -2,7 +2,7 @@ export type GamePhase = 'title' | 'countdown' | 'playing' | 'paused' | 'finished
 
 export type TimeTheme = 'sunset' | 'day' | 'night';
 
-export type CameraMode = 'chase_close' | 'chase_far' | 'hood';
+export type CameraMode = 'chase_close' | 'cockpit' | 'chase_far' | 'hood';
 
 export interface CarColorOption {
   id: string;

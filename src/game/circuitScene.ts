@@ -150,6 +150,8 @@ function fbm2(x: number, y: number): number {
  * Multi-layer FBM mountain ring (near rocky-forest hills + far jagged atmospheric peaks).
  */
 function buildFbmMountainRing(params: {
+  centerX: number;
+  centerZ: number;
   rInner: number;
   rOuter: number;
   baseHeight: number;
@@ -162,8 +164,7 @@ function buildFbmMountainRing(params: {
 }): THREE.BufferGeometry {
   const segA = 112;
   const segR = 10;
-  const centerX = 120;
-  const centerZ = -90;
+  const { centerX, centerZ } = params;
 
   const positions: number[] = [];
   const colors: number[] = [];
@@ -872,12 +873,26 @@ export function buildCircuitEnvironment(
   bulbGeoLamp.rotateX(Math.PI / 2); // faces DOWN onto asphalt!
 
   let pointLightCount = 0;
+  const lampClearSq = (track.barrierOffset + 1.1) * (track.barrierOffset + 1.1);
   for (let i = 0; i < track.samples.length; i += 20) {
     const s = track.samples[i];
     const side = (i / 20) % 2 === 0 ? -1 : 1;
     const lg = new THREE.Group();
     const px = s.x + s.nx * (side * (track.barrierOffset + 2.4));
     const pz = s.z + s.nz * (side * (track.barrierOffset + 2.4));
+
+    let poleBlocked = false;
+    for (let j = 0; j < track.samples.length; j += 2) {
+      const o = track.samples[j];
+      const dx = px - o.x;
+      const dz = pz - o.z;
+      if (dx * dx + dz * dz < lampClearSq) {
+        poleBlocked = true;
+        break;
+      }
+    }
+    if (poleBlocked) continue;
+
     lg.position.set(px, 0, pz);
     lg.rotation.y = headingToAngle(s.tx, s.tz);
 
@@ -924,11 +939,19 @@ export function buildCircuitEnvironment(
     return x - Math.floor(x);
   };
 
+  const trackCenterX = (track.bounds.minX + track.bounds.maxX) * 0.5;
+  const trackCenterZ = (track.bounds.minZ + track.bounds.maxZ) * 0.5;
+  let trackMaxRadius = 0;
+  for (const s of track.samples) {
+    const dist = Math.hypot(s.x - trackCenterX, s.z - trackCenterZ);
+    if (dist > trackMaxRadius) trackMaxRadius = dist;
+  }
+
   for (let attempt = 0; attempt < 340; attempt++) {
     const ang = srand() * Math.PI * 2;
-    const rad = 52 + srand() * 255;
-    const x = 120 + Math.cos(ang) * rad;
-    const z = -90 + Math.sin(ang) * rad;
+    const rad = 52 + srand() * (trackMaxRadius + 80);
+    const x = trackCenterX + Math.cos(ang) * rad;
+    const z = trackCenterZ + Math.sin(ang) * rad;
 
     let tooClose = false;
     // Keep grandstands, pit garages, control tower, paddock village & Drift Bowl stand clear of trees
@@ -1014,10 +1037,17 @@ export function buildCircuitEnvironment(
     group.add(trunks, foliageCards);
   }
 
-  // 15. Two-Layer FBM Atmospheric Mountain Ranges (near hills + distant misty peaks)
+  // 15. Two-Layer FBM Atmospheric Mountain Ranges (dynamically centered outside EVERY circuit!)
+  const nearInner = Math.max(350, trackMaxRadius + track.barrierOffset + 78);
+  const nearOuter = nearInner + 230;
+  const farInner = nearInner + 185;
+  const farOuter = farInner + 320;
+
   const nearMtnGeo = buildFbmMountainRing({
-    rInner: 335,
-    rOuter: 560,
+    centerX: trackCenterX,
+    centerZ: trackCenterZ,
+    rInner: nearInner,
+    rOuter: nearOuter,
     baseHeight: 14,
     peakHeight: 82,
     freqScale: 4.1,
@@ -1033,8 +1063,10 @@ export function buildCircuitEnvironment(
   group.add(nearMtnMesh);
 
   const farMtnGeo = buildFbmMountainRing({
-    rInner: 520,
-    rOuter: 820,
+    centerX: trackCenterX,
+    centerZ: trackCenterZ,
+    rInner: farInner,
+    rOuter: farOuter,
     baseHeight: 38,
     peakHeight: 148,
     freqScale: 2.9,

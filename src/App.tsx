@@ -67,6 +67,11 @@ export default function App() {
 
   const handleSelectCar = (carId: string) => {
     handleChangeConfig({ playerCarId: carId, playerColorId: 'factory' });
+    engineRef.current?.revPreview(carId);
+  };
+
+  const handleRevCar = (carId?: string) => {
+    engineRef.current?.revPreview(carId);
   };
 
   const handleStartRace = () => {
@@ -112,6 +117,7 @@ export default function App() {
           onChangeConfig={handleChangeConfig}
           onStartRace={handleStartRace}
           onToggleMute={handleToggleMute}
+          onRevCar={handleRevCar}
           onOpenGarage={() => setGarageOpen(true)}
           onOpenPitStudio={() => setPitStudioOpen(true)}
         />
@@ -121,6 +127,7 @@ export default function App() {
         <GarageModal
           selectedCarId={config.playerCarId}
           onSelectCar={handleSelectCar}
+          onRevCar={handleRevCar}
           onClose={() => setGarageOpen(false)}
         />
       )}

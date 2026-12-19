@@ -32,12 +32,48 @@ function loadCachedGlb(url: string): Promise<THREE.Group> {
 
 function isClearOfTrack(track: TrackData, x: number, z: number, minDist: number): boolean {
   const minDistSq = minDist * minDist;
-  for (let i = 0; i < track.samples.length; i += 2) {
+  for (let i = 0; i < track.samples.length; i++) {
     const s = track.samples[i];
     const dx = x - s.x;
     const dz = z - s.z;
     if (dx * dx + dz * dz < minDistSq) return false;
   }
+  return true;
+}
+
+/**
+ * Exact 2D world-space AABB vs Track spline clearance check.
+ * Guarantees that NOT A SINGLE CORNER of a scaled/rotated 3D prop can poke onto
+ * the asphalt, kerbs, or guardrails of ANY circuit!
+ */
+function isObjectClearOfTrack(track: TrackData, obj: THREE.Object3D, extraMargin = 2.5): boolean {
+  obj.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(obj);
+  if (box.isEmpty()) return true;
+  const clearance = track.barrierOffset + extraMargin;
+  const clearanceSq = clearance * clearance;
+
+  for (let i = 0; i < track.samples.length; i++) {
+    const s = track.samples[i];
+    const cx = Math.max(box.min.x, Math.min(s.x, box.max.x));
+    const cz = Math.max(box.min.z, Math.min(s.z, box.max.z));
+    const dx = s.x - cx;
+    const dz = s.z - cz;
+    if (dx * dx + dz * dz < clearanceSq) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function addIfClearOfTrack(
+  target: THREE.Group,
+  track: TrackData,
+  obj: THREE.Object3D,
+  extraMargin = 2.5,
+): boolean {
+  if (!isObjectClearOfTrack(track, obj, extraMargin)) return false;
+  target.add(obj);
   return true;
 }
 
@@ -184,17 +220,26 @@ function placeAlongTrack(params: {
   target: THREE.Group;
 }): boolean {
   const { track, ratio, side, extraDist, scale } = params;
-  const idx = Math.floor(((ratio % 1) + 1) % 1 * track.samples.length);
+  const idx = Math.floor((((ratio % 1) + 1) % 1) * track.samples.length);
   const s = track.samples[idx];
-  const x = s.x + s.nx * (side * (track.barrierOffset + extraDist));
-  const z = s.z + s.nz * (side * (track.barrierOffset + extraDist));
-  if (!isClearOfTrack(track, x, z, params.minTrackClearance ?? track.barrierOffset + 4)) {
-    return false;
-  }
+
   const obj = wrapGrounded(params.source, true);
   obj.scale.setScalar(scale);
+  obj.updateMatrixWorld(true);
+  const localBox = new THREE.Box3().setFromObject(obj);
+  const halfFootprint = localBox.isEmpty()
+    ? 4
+    : Math.hypot((localBox.max.x - localBox.min.x) * 0.5, (localBox.max.z - localBox.min.z) * 0.5);
+
+  const offsetDist = track.barrierOffset + halfFootprint + Math.max(3.5, extraDist);
+  const x = s.x + s.nx * (side * offsetDist);
+  const z = s.z + s.nz * (side * offsetDist);
   obj.position.set(x, 0, z);
   obj.rotation.y = Math.atan2(s.x - x, s.z - z) + (params.yawOffset ?? 0);
+
+  if (!isObjectClearOfTrack(track, obj, 2.5)) {
+    return false;
+  }
   tuneMaterials(obj, params.maxAnisotropy, params.emissiveTags, params.castShadow ?? true);
   params.target.add(obj);
   return true;
@@ -275,14 +320,14 @@ export function loadCircuitGlbAssets(params: {
             { x: -34, z: -42, yaw: -Math.PI / 2, scale: 0.88, density: 0.68, seed: 101 },
           ];
       for (const p of standPlacements) {
-        if (Math.abs(p.x) > 50 && !isClearOfTrack(track, p.x, p.z, track.barrierOffset + 6)) continue;
         const stand = wrapGrounded(node, true);
         stand.scale.setScalar(p.scale);
         stand.position.set(p.x, 0, p.z);
         stand.rotation.y = p.yaw;
-        tuneMaterials(stand, maxAnisotropy, emissiveTags, true);
-        assetGroup.add(stand);
-        grandstandWrappers.push({ wrapper: stand, density: p.density, seed: p.seed });
+        if (addIfClearOfTrack(assetGroup, track, stand, 1.2)) {
+          tuneMaterials(stand, maxAnisotropy, emissiveTags, true);
+          grandstandWrappers.push({ wrapper: stand, density: p.density, seed: p.seed });
+        }
       }
       mountedAnyHero = true;
     }
@@ -443,54 +488,72 @@ export function loadCircuitGlbAssets(params: {
       ]);
       if (disposed) return;
 
-      // Towering Red Rock Arches spanning dramatically right over straights!
+      // Towering Red Rock Arches flanking the desert straight & skyline (strictly outside road barriers!)
       if (archRes.status === 'fulfilled') {
-        for (const ratio of [0.052, 0.14, 0.44, 0.78]) {
-          const s = track.samples[Math.floor(track.samples.length * ratio)];
-          const arch = wrapGrounded(archRes.value, true);
-          // Native arch span 32m x 9.3m -> scale 1.75 spans 56m wide x 16.3m tall cleanly clear of 21m road!
-          arch.scale.set(1.75, 1.85, 1.45);
-          arch.position.set(s.x, 0, s.z);
-          arch.rotation.y = headingToAngle(s.tx, s.tz);
-          tuneMaterials(arch, maxAnisotropy, emissiveTags, true);
-          assetGroup.add(arch);
+        const archNode = findNode(archRes.value, 'Arch') ?? archRes.value;
+        const heroArches: Array<[number, number, number, number]> = [
+          [-56, -118, 2.0, 0.25],
+          [64, -185, 2.2, -0.35],
+          [165, -245, 2.3, 0.8],
+        ];
+        for (const [ax, az, sc, yaw] of heroArches) {
+          const arch = wrapGrounded(archNode, true);
+          arch.scale.setScalar(sc);
+          arch.position.set(ax, 0, az);
+          arch.rotation.y = yaw;
+          if (addIfClearOfTrack(assetGroup, track, arch, 4.0)) {
+            tuneMaterials(arch, maxAnisotropy, emissiveTags, true);
+          }
+        }
+        for (const ratio of [0.34, 0.62, 0.84]) {
+          placeAlongTrack({
+            source: archNode,
+            track,
+            ratio,
+            side: ratio > 0.5 ? -1 : 1,
+            extraDist: 10,
+            scale: 2.0,
+            maxAnisotropy,
+            emissiveTags,
+            target: assetGroup,
+          });
         }
       }
 
       // Massive Sandstone Canyon Walls flanking the start skyline & sweeping desert corners
       if (cliffRes.status === 'fulfilled') {
+        const rockNode = findNode(cliffRes.value, 'Rock') ?? cliffRes.value;
         const heroCliffs: Array<[number, number, number, number]> = [
-          [-64, -108, 2.25, 0.35],
-          [-84, -195, 2.6, 0.2],
+          [-78, -145, 2.1, 0.35],
+          [-95, -235, 2.4, 0.2],
         ];
         for (const [cx, cz, sc, yaw] of heroCliffs) {
-          if (!isClearOfTrack(track, cx, cz, track.barrierOffset + 14)) continue;
-          const cliff = wrapGrounded(cliffRes.value, true);
+          const cliff = wrapGrounded(rockNode, true);
           cliff.scale.setScalar(sc);
           cliff.position.set(cx, 0, cz);
           cliff.rotation.y = yaw;
-          tuneMaterials(cliff, maxAnisotropy, emissiveTags, true);
-          assetGroup.add(cliff);
+          if (addIfClearOfTrack(assetGroup, track, cliff, 5.0)) {
+            tuneMaterials(cliff, maxAnisotropy, emissiveTags, true);
+          }
         }
         const cliffSpots: Array<{ ratio: number; side: -1 | 1; scale: number }> = [
-          { ratio: 0.04, side: 1, scale: 1.65 },
-          { ratio: 0.17, side: -1, scale: 1.9 },
-          { ratio: 0.25, side: 1, scale: 2.1 },
-          { ratio: 0.34, side: -1, scale: 1.85 },
-          { ratio: 0.52, side: 1, scale: 2.0 },
-          { ratio: 0.62, side: -1, scale: 1.8 },
-          { ratio: 0.70, side: 1, scale: 1.9 },
-          { ratio: 0.86, side: -1, scale: 1.75 },
+          { ratio: 0.08, side: 1, scale: 1.65 },
+          { ratio: 0.17, side: -1, scale: 1.85 },
+          { ratio: 0.26, side: 1, scale: 2.0 },
+          { ratio: 0.38, side: -1, scale: 1.85 },
+          { ratio: 0.52, side: 1, scale: 1.95 },
+          { ratio: 0.66, side: -1, scale: 1.8 },
+          { ratio: 0.76, side: 1, scale: 1.85 },
+          { ratio: 0.88, side: -1, scale: 1.7 },
         ];
         for (const cs of cliffSpots) {
           placeAlongTrack({
-            source: cliffRes.value,
+            source: rockNode,
             track,
             ratio: cs.ratio,
             side: cs.side,
-            extraDist: 34,
+            extraDist: 14,
             scale: cs.scale,
-            minTrackClearance: track.barrierOffset + 16,
             maxAnisotropy,
             emissiveTags,
             target: assetGroup,
@@ -503,10 +566,11 @@ export function loadCircuitGlbAssets(params: {
         for (const gz of [-24, -48, -72, -96]) {
           const bay = wrapGrounded(bayRes.value, true);
           bay.scale.setScalar(1.45);
-          bay.position.set(32, 0, gz);
+          bay.position.set(34, 0, gz);
           bay.rotation.y = -Math.PI / 2;
-          tuneMaterials(bay, maxAnisotropy, emissiveTags, true);
-          assetGroup.add(bay);
+          if (addIfClearOfTrack(assetGroup, track, bay, 3.0)) {
+            tuneMaterials(bay, maxAnisotropy, emissiveTags, true);
+          }
         }
       }
     } else if (circuitId === 'drift-docks') {
@@ -518,21 +582,22 @@ export function loadCircuitGlbAssets(params: {
       ]);
       if (disposed) return;
 
-      // Iconic Cable-Stayed Harbour Suspension Bridge framing the main straight & title skyline!
+      // Iconic Cable-Stayed Harbour Suspension Bridge framing the northern skyline safely clear of track!
       if (bridgeRes.status === 'fulfilled') {
         const bridge = wrapGrounded(bridgeRes.value, true);
-        bridge.scale.setScalar(2.45);
-        bridge.position.set(-72, 0, -295);
-        bridge.rotation.y = 0.24;
-        tuneMaterials(bridge, maxAnisotropy, emissiveTags, false);
-        assetGroup.add(bridge);
+        bridge.scale.setScalar(2.35);
+        bridge.position.set(-18, 0, -372);
+        bridge.rotation.y = 0.08;
+        if (addIfClearOfTrack(assetGroup, track, bridge, 12.0)) {
+          tuneMaterials(bridge, maxAnisotropy, emissiveTags, false);
+        }
       }
 
       // Colorful Shipping Container Stacks lining the start skyline, dockside corners & paddock
       if (contRes.status === 'fulfilled') {
         const heroContainers: Array<[number, number, number, number]> = [
-          [-34, -96, 1.35, Math.PI / 2],
-          [-46, -138, 1.45, Math.PI / 2],
+          [-34, -96, 1.25, Math.PI / 2],
+          [-46, -148, 1.35, Math.PI / 2],
           [34, -26, 1.15, Math.PI / 2],
           [34, -68, 1.15, Math.PI / 2],
           [34, -110, 1.15, Math.PI / 2],
@@ -542,8 +607,9 @@ export function loadCircuitGlbAssets(params: {
           c.scale.set(sc, sc * 2.0, sc);
           c.position.set(cx, 0, cz);
           c.rotation.y = yaw;
-          tuneMaterials(c, maxAnisotropy, emissiveTags, true);
-          assetGroup.add(c);
+          if (addIfClearOfTrack(assetGroup, track, c, 3.0)) {
+            tuneMaterials(c, maxAnisotropy, emissiveTags, true);
+          }
         }
         const dockRatios = [0.16, 0.24, 0.34, 0.45, 0.58, 0.68, 0.78, 0.88];
         dockRatios.forEach((ratio, idx) => {
@@ -552,10 +618,9 @@ export function loadCircuitGlbAssets(params: {
             track,
             ratio,
             side: idx % 2 === 0 ? -1 : 1,
-            extraDist: 16,
-            scale: 1.25,
+            extraDist: 8,
+            scale: 1.2,
             yawOffset: Math.PI / 2,
-            minTrackClearance: track.barrierOffset + 10,
             maxAnisotropy,
             emissiveTags,
             target: assetGroup,
@@ -571,9 +636,8 @@ export function loadCircuitGlbAssets(params: {
             track,
             ratio,
             side: -1,
-            extraDist: 22,
-            scale: 1.5,
-            minTrackClearance: track.barrierOffset + 10,
+            extraDist: 10,
+            scale: 1.4,
             maxAnisotropy,
             emissiveTags,
             target: assetGroup,
@@ -588,9 +652,8 @@ export function loadCircuitGlbAssets(params: {
             track,
             ratio,
             side: 1,
-            extraDist: 10,
-            scale: 1.1,
-            minTrackClearance: track.barrierOffset + 5,
+            extraDist: 6,
+            scale: 1.05,
             maxAnisotropy,
             emissiveTags,
             castShadow: false,
@@ -608,13 +671,16 @@ export function loadCircuitGlbAssets(params: {
       ]);
       if (disposed) return;
 
-      // Majestic Snow-Capped Mount Fuji backdrop towering ahead of the start straight & title skyline!
+      // Majestic Snow-Capped Mount Fuji backdrop towering far north of the track (zero overlap with road!)
       if (mtnRes.status === 'fulfilled') {
         const fuji = wrapGrounded(mtnRes.value, true);
-        fuji.scale.set(1.5, 1.85, 1.5);
-        fuji.position.set(-155, -2, -370);
-        tuneMaterials(fuji, maxAnisotropy, emissiveTags, false);
-        assetGroup.add(fuji);
+        // Native 343.6 x 125.8 x 304.7 -> scale 1.45 XZ = ~498m x 442m (half-depth 221m).
+        // Placed at z = -660 -> nearest edge is at z = -439, >75m clear of northernmost track at z = -362!
+        fuji.scale.set(1.45, 2.35, 1.45);
+        fuji.position.set(-145, -2, -660);
+        if (addIfClearOfTrack(assetGroup, track, fuji, 18.0)) {
+          tuneMaterials(fuji, maxAnisotropy, emissiveTags, false);
+        }
       }
 
       // Traditional Five-Story Japanese Pagodas overlooking the start straight & mountain hairpins
@@ -626,12 +692,12 @@ export function loadCircuitGlbAssets(params: {
           [-125, 85, 1.6],
         ];
         for (const [px, pz, sc] of pagodaCoords) {
-          if (!isClearOfTrack(track, px, pz, track.barrierOffset + 10)) continue;
           const p = wrapGrounded(pagodaRes.value, true);
           p.scale.setScalar(sc);
           p.position.set(px, 0, pz);
-          tuneMaterials(p, maxAnisotropy, emissiveTags, true);
-          assetGroup.add(p);
+          if (addIfClearOfTrack(assetGroup, track, p, 4.0)) {
+            tuneMaterials(p, maxAnisotropy, emissiveTags, true);
+          }
         }
       }
 
@@ -650,9 +716,8 @@ export function loadCircuitGlbAssets(params: {
             track,
             ratio: gs.ratio,
             side: gs.side,
-            extraDist: 14,
-            scale: 1.4,
-            minTrackClearance: track.barrierOffset + 8,
+            extraDist: 8,
+            scale: 1.35,
             maxAnisotropy,
             emissiveTags,
             target: assetGroup,
@@ -668,9 +733,8 @@ export function loadCircuitGlbAssets(params: {
             track,
             ratio: (i + 0.35) / 18,
             side: i % 2 === 0 ? 1 : -1,
-            extraDist: 10 + (i % 3) * 6,
-            scale: 1.3 + (i % 3) * 0.25,
-            minTrackClearance: track.barrierOffset + 6,
+            extraDist: 7 + (i % 3) * 5,
+            scale: 1.25 + (i % 3) * 0.22,
             maxAnisotropy,
             emissiveTags,
             castShadow: !isSoftwareGl,
@@ -686,9 +750,8 @@ export function loadCircuitGlbAssets(params: {
             track,
             ratio: (i + 0.72) / 16,
             side: i % 2 === 0 ? -1 : 1,
-            extraDist: 16 + (i % 3) * 7,
-            scale: 1.2 + (i % 3) * 0.22,
-            minTrackClearance: track.barrierOffset + 8,
+            extraDist: 11 + (i % 3) * 6,
+            scale: 1.15 + (i % 3) * 0.22,
             maxAnisotropy,
             emissiveTags,
             castShadow: false,
@@ -720,20 +783,20 @@ export function loadCircuitGlbAssets(params: {
         { res: glassRes, x: -72, z: -165, scale: 1.05, yaw: 0.2 },
         { res: hotelRes, x: -76, z: -85, scale: 0.92, yaw: Math.PI / 2 },
         { res: glassRes, x: 145, z: -435, scale: 1.15, yaw: 0.1 },
-        { res: needleRes, x: 320, z: -200, scale: 0.85, yaw: 0.5 },
-        { res: hotelRes, x: 335, z: 35, scale: 0.95, yaw: -0.4 },
+        { res: needleRes, x: 330, z: -200, scale: 0.85, yaw: 0.5 },
+        { res: hotelRes, x: 345, z: 35, scale: 0.95, yaw: -0.4 },
         { res: glassRes, x: 140, z: 255, scale: 1.0, yaw: 0.25 },
         { res: hotelRes, x: -68, z: 120, scale: 0.88, yaw: 0.6 },
       ];
       for (const t of towers) {
         if (t.res.status !== 'fulfilled') continue;
-        if (!isClearOfTrack(track, t.x, t.z, track.barrierOffset + 22)) continue;
         const obj = wrapGrounded(t.res.value, true);
         obj.scale.setScalar(t.scale);
         obj.position.set(t.x, 0, t.z);
         obj.rotation.y = t.yaw;
-        tuneMaterials(obj, maxAnisotropy, emissiveTags, false);
-        assetGroup.add(obj);
+        if (addIfClearOfTrack(assetGroup, track, obj, 6.0)) {
+          tuneMaterials(obj, maxAnisotropy, emissiveTags, false);
+        }
       }
 
       // Giant Trackside Stadium Video Jumbotrons

@@ -30,6 +30,7 @@ function getOrdinalSuffix(pos: number): string {
 
 const CAMERA_LABELS: Record<HudSnapshot['cameraMode'], string> = {
   chase_close: 'CHASE',
+  cockpit: 'COCKPIT',
   chase_far: 'WIDE',
   hood: 'HOOD',
 };

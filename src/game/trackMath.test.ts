@@ -82,6 +82,25 @@ test('luxury car catalog contains 100 unique cars with valid specs', () => {
     assert.ok(car.topSpeedKmh >= 240 && car.topSpeedKmh <= 500);
     assert.ok(car.topSpeedMult > 0.8 && car.topSpeedMult < 1.3);
     assert.ok(car.accelMult > 0.8 && car.accelMult < 1.3);
+    assert.ok(car.engineSound.engineLabel.length > 3, `Missing engine label on ${car.id}`);
+    assert.ok(car.engineSound.redlineRpm >= 5500 && car.engineSound.redlineRpm <= 20000);
+    assert.ok(car.engineSound.combustionGain > 0 || car.engineSound.evWhine > 0);
   }
+  const archSet = new Set(LUXURY_CARS.map((c) => c.engineSound.architecture));
+  assert.ok(archSet.size >= 14, `Expected >= 14 distinct engine sound architectures, got ${archSet.size}`);
+  // Spot check iconic acoustic contrasts:
+  const ferrari458 = LUXURY_CARS.find((c) => c.id === 'car-001')!;
+  const bugattiW16 = LUXURY_CARS.find((c) => c.id === 'car-002')!;
+  const rimacEv = LUXURY_CARS.find((c) => c.id === 'car-005')!;
+  const rollsV12 = LUXURY_CARS.find((c) => c.id === 'car-067')!;
+  const f1 = LUXURY_CARS.find((c) => c.id === 'car-058')!;
+  assert.equal(ferrari458.engineSound.architecture, 'flat-plane-v8');
+  assert.equal(bugattiW16.engineSound.architecture, 'quad-turbo-w16');
+  assert.equal(rimacEv.engineSound.combustionGain, 0);
+  assert.ok(rimacEv.engineSound.evWhine >= 0.9);
+  assert.equal(rollsV12.engineSound.architecture, 'luxury-v12-silky');
+  assert.equal(f1.engineSound.architecture, 'formula-f1');
+  assert.equal(f1.engineSound.redlineRpm, 15000);
 });
+
 

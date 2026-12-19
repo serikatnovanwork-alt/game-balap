@@ -1,4 +1,4 @@
-import { Car, ChevronLeft, ChevronRight, MapPin, Play, Sparkles, Volume2, VolumeX } from 'lucide-react';
+import { Car, ChevronLeft, ChevronRight, Flame, MapPin, Play, Sparkles, Volume2, VolumeX } from 'lucide-react';
 import { getLuxuryCarById, LUXURY_CARS } from '../game/carCatalog';
 import { CIRCUITS, getCircuitById } from '../game/circuits';
 import { CAR_COLORS, type RaceConfig, type TimeTheme } from '../game/types';
@@ -9,6 +9,7 @@ interface TitleScreenProps {
   onChangeConfig: (partial: Partial<RaceConfig>) => void;
   onStartRace: () => void;
   onToggleMute: () => void;
+  onRevCar: (carId?: string) => void;
   onOpenGarage: () => void;
   onOpenPitStudio: () => void;
 }
@@ -33,6 +34,7 @@ export function TitleScreen({
   onChangeConfig,
   onStartRace,
   onToggleMute,
+  onRevCar,
   onOpenGarage,
   onOpenPitStudio,
 }: TitleScreenProps) {
@@ -42,10 +44,12 @@ export function TitleScreen({
   const cycleCar = (delta: number) => {
     const idx = LUXURY_CARS.findIndex((c) => c.id === activeCar.id);
     const nextIdx = (idx + delta + LUXURY_CARS.length) % LUXURY_CARS.length;
+    const nextId = LUXURY_CARS[nextIdx].id;
     onChangeConfig({
-      playerCarId: LUXURY_CARS[nextIdx].id,
+      playerCarId: nextId,
       playerColorId: 'factory',
     });
+    onRevCar(nextId);
   };
 
   const activeColorName =
@@ -156,12 +160,23 @@ export function TitleScreen({
                     {activeCar.brand} {activeCar.name}
                   </div>
                   <div className="truncate text-[11px] text-slate-400">
-                    {activeCar.category} · {activeCar.topSpeedKmh} km/j
+                    {activeCar.engineSound.engineLabel} · {activeCar.topSpeedKmh} km/j
                   </div>
                 </div>
                 <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 font-display text-[11px] font-bold text-amber-300">
                   Garasi
                 </span>
+              </button>
+
+              <button
+                type="button"
+                data-rev-car="true"
+                onClick={() => onRevCar(activeCar.id)}
+                title="Tes Suara Mesin"
+                aria-label="Tes suara mesin mobil ini"
+                className="flex h-10 w-9 shrink-0 items-center justify-center rounded-lg border border-amber-500/35 bg-amber-500/12 text-amber-300 transition-colors hover:bg-amber-500/25 hover:text-amber-200"
+              >
+                <Flame className="h-4 w-4" />
               </button>
 
               <button

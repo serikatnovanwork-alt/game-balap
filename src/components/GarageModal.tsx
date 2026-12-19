@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Car, Check, Gauge, Search, X } from 'lucide-react';
+import { Car, Check, Flame, Gauge, Search, X } from 'lucide-react';
 import {
   LUXURY_CAR_CATEGORIES,
   LUXURY_CARS,
@@ -10,6 +10,7 @@ import {
 interface GarageModalProps {
   selectedCarId: string;
   onSelectCar: (carId: string) => void;
+  onRevCar: (carId?: string) => void;
   onClose: () => void;
 }
 
@@ -29,7 +30,7 @@ const RIM_LABELS: Record<string, string> = {
   bronze: 'Velg Perunggu',
 };
 
-export function GarageModal({ selectedCarId, onSelectCar, onClose }: GarageModalProps) {
+export function GarageModal({ selectedCarId, onSelectCar, onRevCar, onClose }: GarageModalProps) {
   const [query, setQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState<LuxuryCarCategory | 'ALL'>('ALL');
 
@@ -45,6 +46,7 @@ export function GarageModal({ selectedCarId, onSelectCar, onClose }: GarageModal
         car.brand.toLowerCase().includes(q) ||
         car.name.toLowerCase().includes(q) ||
         car.category.toLowerCase().includes(q) ||
+        car.engineSound.engineLabel.toLowerCase().includes(q) ||
         numStr.includes(q)
       );
     });
@@ -102,13 +104,24 @@ export function GarageModal({ selectedCarId, onSelectCar, onClose }: GarageModal
               <div className="truncate font-display text-base font-bold text-white">
                 {activeCar.brand} {activeCar.name}
               </div>
+              <div className="mt-0.5 flex items-center gap-2 text-[11px] text-sky-300">
+                <span>Mesin: {activeCar.engineSound.engineLabel}</span>
+                <span className="text-slate-500">·</span>
+                <span className="tabular-nums text-slate-300">
+                  Redline {activeCar.engineSound.redlineRpm.toLocaleString('id-ID')} RPM
+                </span>
+              </div>
             </div>
             <div className="flex shrink-0 items-center gap-2 text-right">
-              <span
-                className="h-6 w-6 rounded-full border-2 border-white/50 shadow"
-                style={{ backgroundColor: activeCar.defaultColorHex }}
-                title="Cat Pabrik"
-              />
+              <button
+                type="button"
+                data-garage-rev="true"
+                onClick={() => onRevCar(activeCar.id)}
+                className="flex items-center gap-1.5 rounded-lg border border-amber-400/50 bg-amber-500/18 px-2.5 py-1.5 font-display text-xs font-bold text-amber-300 transition-colors hover:bg-amber-500/30"
+              >
+                <Flame className="h-3.5 w-3.5" />
+                Tes Gas
+              </button>
               <div>
                 <div className="font-display text-sm font-bold tabular-nums text-amber-400">
                   {activeCar.topSpeedKmh} km/j
@@ -212,9 +225,9 @@ export function GarageModal({ selectedCarId, onSelectCar, onClose }: GarageModal
                       </span>
                     </div>
 
-                    <div className="flex items-center justify-between text-[11px] text-slate-400">
-                      <span>{car.category}</span>
-                      <span className="flex items-center gap-1 font-display font-semibold tabular-nums text-slate-200">
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                      <span className="truncate">{car.engineSound.engineLabel}</span>
+                      <span className="flex shrink-0 items-center gap-1 font-display font-semibold tabular-nums text-slate-200">
                         <Gauge className="h-3 w-3 text-amber-400" />
                         {car.topSpeedKmh} km/j
                       </span>

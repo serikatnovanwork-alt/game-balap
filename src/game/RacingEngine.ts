@@ -7,6 +7,7 @@ import { RacingAudio } from './audio';
 import { getLuxuryCarById, LUXURY_CARS } from './carCatalog';
 import { createSportsCar, type CarRig } from './carModel';
 import { buildCircuitEnvironment, type CircuitEnvironment } from './circuitScene';
+import { createCockpitRig, type CockpitRig } from './cockpitView';
 import { RaceEffectsPool } from './particles';
 import {
   computeAiInput,
@@ -59,6 +60,7 @@ export class RacingEngine {
   private camera: THREE.PerspectiveCamera;
   private textures: ProceduralTextures;
   private circuit: CircuitEnvironment;
+  private cockpit: CockpitRig;
   private effects: RaceEffectsPool;
   private audio: RacingAudio;
   private currentEnvMap: THREE.Texture | null = null;
@@ -93,6 +95,8 @@ export class RacingEngine {
   private smokeAccum = 0;
   private skidAccum = 0;
   private hudAccum = 0;
+  private playerPrevThrottle = false;
+  private backfireAudioCooldown = 0;
 
   // Spring camera state
   private camPos = new THREE.Vector3(0, 5, 10);
@@ -156,9 +160,9 @@ export class RacingEngine {
     container.appendChild(canvas);
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(60, Math.max(0.1, w / Math.max(1, h)), 0.25, 1150);
+    this.camera = new THREE.PerspectiveCamera(60, Math.max(0.1, w / Math.max(1, h)), 0.1, 1450);
 
-    // Track, PBR procedural textures, circuit architecture, pooled effects, audio
+    // Track, PBR procedural textures, circuit architecture, cockpit interior, pooled effects, audio
     this.track = buildTrackData(this.config.circuitId);
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.textures = createProceduralTextures(maxAniso);
@@ -170,6 +174,8 @@ export class RacingEngine {
       maxAniso,
       this.config.circuitId,
     );
+    this.cockpit = createCockpitRig();
+    this.scene.add(this.cockpit.root);
     this.effects = new RaceEffectsPool(this.scene, this.textures.softParticle);
     this.audio = new RacingAudio();
 
@@ -254,7 +260,9 @@ export class RacingEngine {
     this.cars = [];
 
     const playerSpec = getLuxuryCarById(this.config.playerCarId);
+    this.audio.setCarProfile(playerSpec.engineSound);
     const playerColors = this.resolvePlayerColors();
+    this.cockpit.setCarStyle(playerColors.hex, playerColors.accentHex, `${playerSpec.brand} ${playerSpec.name}`);
     const grid = spawnGridPositions(this.track, 6);
     const maxAnisotropy = this.renderer.capabilities.getMaxAnisotropy();
 
@@ -365,12 +373,14 @@ export class RacingEngine {
       }
       if (partial.playerColorId && partial.playerColorId !== prevColor) {
         const colors = this.resolvePlayerColors();
+        const spec = getLuxuryCarById(this.config.playerCarId);
         const playerIdx = this.cars.findIndex((c) => c.isPlayer);
         if (playerIdx >= 0) {
           this.cars[playerIdx].color = colors.hex;
           this.cars[playerIdx].accent = colors.accentHex;
           this.rigs[playerIdx].setColor(colors.hex, colors.accentHex);
         }
+        this.cockpit.setCarStyle(colors.hex, colors.accentHex, `${spec.brand} ${spec.name}`);
       }
     }
 
@@ -392,8 +402,13 @@ export class RacingEngine {
     return muted;
   }
 
+  public revPreview(carId?: string): void {
+    const spec = getLuxuryCarById(carId ?? this.config.playerCarId);
+    this.audio.playRevPreview(spec.engineSound);
+  }
+
   public cycleCamera(): CameraMode {
-    const order: CameraMode[] = ['chase_close', 'chase_far', 'hood'];
+    const order: CameraMode[] = ['chase_close', 'cockpit', 'chase_far', 'hood'];
     const idx = order.indexOf(this.cameraMode);
     this.cameraMode = order[(idx + 1) % order.length];
     this.pushHudSnapshot();
@@ -401,6 +416,7 @@ export class RacingEngine {
   }
 
   public startRace(skipCountdown = false): void {
+    this.audio.stopRevPreview();
     if (!skipCountdown) {
       this.audio.unlock();
     }
@@ -454,6 +470,7 @@ export class RacingEngine {
 
   public goToTitle(): void {
     this.phase = 'title';
+    this.cockpit.root.visible = false;
     this.countdownStep = 0;
     this.circuit.setCountdownLights(0);
     document.body.dataset.state = 'title';
@@ -800,12 +817,29 @@ export class RacingEngine {
           const res = stepCarPhysics(car, inp, this.track, dt, this.raceTimeMs, this.config.totalLaps, allowMove);
 
           if (car.isPlayer) {
+            if (this.backfireAudioCooldown > 0) {
+              this.backfireAudioCooldown -= dt;
+            }
+            const soundProfile = this.audio.getProfile();
             if (res.didShift && allowMove) {
               this.audio.playGearShift();
-              if (car.speed > 18) {
+              if (car.speed > 18 && soundProfile.backfireIntensity > 0.25) {
                 car.backfireTimer = Math.max(car.backfireTimer, 0.12);
               }
             }
+            if (
+              allowMove &&
+              this.playerPrevThrottle &&
+              !inp.throttle &&
+              car.rpm / MAX_RPM > 0.54 &&
+              this.backfireAudioCooldown <= 0 &&
+              soundProfile.backfireIntensity > 0.2
+            ) {
+              this.audio.playBackfirePop(soundProfile.backfireIntensity);
+              car.backfireTimer = Math.max(car.backfireTimer, 0.18);
+              this.backfireAudioCooldown = 0.75;
+            }
+            this.playerPrevThrottle = inp.throttle;
             if (car.driftRewardPending) {
               car.driftRewardPending = false;
               this.showBanner('+DRIFT BOOST', 'drift', 1.6);
@@ -923,6 +957,8 @@ export class RacingEngine {
         );
       }
     } else if (this.phase === 'finished') {
+      this.cockpit.root.visible = false;
+      if (this.rigs[0]) this.rigs[0].root.visible = true;
       this.orbitAngle += dt * 0.35;
       const player = this.cars[0];
       if (player) {
@@ -969,9 +1005,16 @@ export class RacingEngine {
     this._vRight.set(rx, 0, rz);
 
     const speedRatio = Math.max(0, Math.min(1.2, Math.abs(player.speed) / MAX_SPEED_MS));
+    const isCockpitActive = this.cameraMode === 'cockpit' && !lookBack && (this.phase === 'countdown' || this.phase === 'playing');
 
-    // Smooth dynamic FOV 62 -> 80 on high speed / Nitro
-    const targetFov = lookBack ? 64 : 62 + speedRatio * 13 + (player.nitroActive ? 6 : 0);
+    this.cockpit.root.visible = isCockpitActive;
+    if (this.rigs[0]) {
+      this.rigs[0].root.visible = !isCockpitActive;
+    }
+
+    // Smooth dynamic FOV (wider immersive cockpit FOV vs chase FOV)
+    const baseFov = isCockpitActive ? 74 : 62;
+    const targetFov = lookBack ? 64 : baseFov + speedRatio * (isCockpitActive ? 10 : 13) + (player.nitroActive ? 6 : 0);
     const fovAlpha = 1 - Math.exp(-5.5 * dt);
     this.camFov += (targetFov - this.camFov) * fovAlpha;
     if (Math.abs(this.camera.fov - this.camFov) > 0.05) {
@@ -979,7 +1022,42 @@ export class RacingEngine {
       this.camera.updateProjectionMatrix();
     }
 
-    if (this.cameraMode === 'hood' && !lookBack) {
+    if (isCockpitActive) {
+      this.cockpit.update({
+        x: player.x,
+        z: player.z,
+        yaw: player.yaw,
+        steerAngle: player.steerAngle,
+        bodyRoll: player.bodyRoll,
+        bodyPitch: player.bodyPitch,
+        speedKmh: Math.abs(player.speed) * 3.6,
+        rpm: player.rpm,
+        maxRpm: MAX_RPM,
+        gear: player.gear < 0 ? 'R' : String(player.gear),
+        nitro: player.nitro,
+        nitroActive: player.nitroActive,
+        timeSec: this.timeSec,
+      });
+
+      // Left-hand-drive driver eye position with subtle cornering G-force lean & accel squat
+      const driverLateral = -0.34 - Math.max(-0.06, Math.min(0.06, player.bodyRoll * 0.42));
+      const driverForward = 0.06 - player.bodyPitch * 0.45;
+      const driverHeight = 1.07 + Math.abs(player.bodyPitch) * 0.04;
+      const apexLookShift = Math.max(-2.6, Math.min(2.6, -player.steerAngle * 5.2));
+
+      this._vDesiredPos.set(
+        player.x + rx * driverLateral + fx * driverForward,
+        driverHeight,
+        player.z + rz * driverLateral + fz * driverForward,
+      );
+      this._vDesiredLook.set(
+        player.x + fx * 26 + rx * (driverLateral + apexLookShift),
+        0.97 + player.bodyPitch * 1.4,
+        player.z + fz * 26 + rz * (driverLateral + apexLookShift),
+      );
+      this.camPos.copy(this._vDesiredPos);
+      this.camLook.copy(this._vDesiredLook);
+    } else if (this.cameraMode === 'hood' && !lookBack) {
       this._vDesiredPos.set(player.x + fx * 0.45, 1.18, player.z + fz * 0.45);
       this._vDesiredLook.set(player.x + fx * 20, 1.05, player.z + fz * 20);
       this.camPos.copy(this._vDesiredPos);
@@ -1011,9 +1089,9 @@ export class RacingEngine {
     }
 
     this.shakeTrauma = Math.max(0, this.shakeTrauma - dt * 1.85);
-    const kerbShake = player.surface === 'kerb' && Math.abs(player.speed) > 10 ? 0.08 : 0;
-    const speedShake = speedRatio > 0.85 ? 0.022 * (speedRatio - 0.85) * 4 : 0;
-    const shakeMag = this.shakeTrauma * this.shakeTrauma * 0.5 + kerbShake + speedShake;
+    const kerbShake = player.surface === 'kerb' && Math.abs(player.speed) > 10 ? (isCockpitActive ? 0.035 : 0.08) : 0;
+    const speedShake = speedRatio > 0.85 ? (isCockpitActive ? 0.008 : 0.022) * (speedRatio - 0.85) * 4 : 0;
+    const shakeMag = this.shakeTrauma * this.shakeTrauma * (isCockpitActive ? 0.2 : 0.5) + kerbShake + speedShake;
 
     const sx = shakeMag * (Math.sin(this.timeSec * 67) * 0.65 + (Math.random() - 0.5) * 0.35);
     const sy = shakeMag * (Math.cos(this.timeSec * 83) * 0.65 + (Math.random() - 0.5) * 0.35);
@@ -1090,6 +1168,7 @@ export class RacingEngine {
     }
     this.composer?.dispose();
     this.audio.dispose();
+    this.cockpit.dispose();
     this.effects.dispose();
     this.circuit.dispose();
     this.textures.dispose();

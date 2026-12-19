@@ -1,4 +1,5 @@
 import type { CarModelKey, PaintFinish, RimFinish } from './carAssets';
+import { getEngineSoundProfile, type EngineSoundProfile } from './engineSounds';
 
 export type LuxuryCarCategory =
   | 'Hypercar'
@@ -42,6 +43,8 @@ export interface LuxuryCarSpec {
   accelMult: number;
   handlingMult: number;
   nitroMult: number;
+  /** Authentic engine & exhaust Web Audio synthesis profile */
+  engineSound: EngineSoundProfile;
 }
 
 type RawCarEntry = [
@@ -215,6 +218,7 @@ export const LUXURY_CARS: LuxuryCarSpec[] = RAW_LUXURY_CARS.map((entry, idx) => 
     accelMult: +(0.86 + (accelScore / 100) * 0.28).toFixed(3),
     handlingMult: +(0.86 + (handlingScore / 100) * 0.28).toFixed(3),
     nitroMult: +(0.88 + (nitroScore / 100) * 0.24).toFixed(3),
+    engineSound: getEngineSoundProfile(idx + 1),
   };
 });
 
