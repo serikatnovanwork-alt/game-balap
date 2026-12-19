@@ -14,8 +14,10 @@ import { applySpringImpulse, createSpringState, stepSpring } from './math/spring
 import { fbm2D, valueNoise2D } from './math/noise';
 import { ackermannAngles, selfCenteringTorque, speedSensitiveWheelLock } from './math/steering';
 import { engineHarmonic, engineVibrationAmplitude } from './math/harmonics';
+import { solveTwoBoneIK, vec3 } from './math/ik';
 import { createShakeOffsets, TraumaShake } from './animator/cameraShake';
 import { computeShiftLedColors, SteeringWheelAnimator } from './animator/cockpitAnimator';
+import { createHandGripState, DriverHandsAnimator } from './animator/handsRig';
 import { createPovSystem } from './engine/povPipeline';
 import type { PovCarTelemetry } from './engine/cameraDirector';
 
@@ -126,6 +128,35 @@ test('math/harmonics: deret Fourier mesin ter-bounding dan EV hening', () => {
   assert.ok(engineVibrationAmplitude(0.01, 1) > engineVibrationAmplitude(0.01, 0));
 });
 
+test('math/ik: two-bone IK (hukum cosinus) menempatkan siku tepat & aman', () => {
+  const root = vec3(0, 0, 0);
+  const target = vec3(0.3, 0.1, 0.4);
+  const pole = vec3(0, -1, 0.2);
+  const upper = 0.285;
+  const lower = 0.272;
+  const elbow = vec3();
+
+  const stretch = solveTwoBoneIK(root, target, upper, lower, pole, elbow);
+  assert.equal(stretch, 0, 'target dalam jangkauan -> tanpa stretch');
+  // Jarak root-elbow = panjang lengan atas, elbow-target = lengan bawah
+  const dRootElbow = Math.hypot(elbow.x - root.x, elbow.y - root.y, elbow.z - root.z);
+  const dElbowTarget = Math.hypot(elbow.x - target.x, elbow.y - target.y, elbow.z - target.z);
+  assert.ok(Math.abs(dRootElbow - upper) < 1e-6, 'IK must place elbow exactly on upper-arm sphere');
+  assert.ok(Math.abs(dElbowTarget - lower) < 1e-6, 'IK must place elbow exactly on forearm sphere');
+  // Siku melengkung ke arah pole (bawah) - bukan lurus
+  assert.ok(elbow.y < 0, 'elbow should bend toward the pole (down)');
+
+  // Target terlalu jauh -> lengan lurus (stretched=1), tetap finite
+  const stretch2 = solveTwoBoneIK(root, vec3(2, 0, 0), upper, lower, pole, elbow);
+  assert.equal(stretch2, 1, 'over-reach must report stretch');
+  assert.ok(Number.isFinite(elbow.x) && Number.isFinite(elbow.y));
+
+  // Target tepat di bahu -> tidak NaN (fallback pole)
+  const stretch3 = solveTwoBoneIK(root, vec3(0, 0, 0), upper, lower, vec3(1, 0, 0), elbow);
+  assert.ok(stretch3 >= 0);
+  assert.ok(Number.isFinite(elbow.x) && Number.isFinite(elbow.y) && Number.isFinite(elbow.z));
+});
+
 // ───────────────────────────── TRIK ANIMATOR ─────────────────────────────
 
 test('animator/cameraShake: trauma meluruh, magnitudo = trauma², offset ter-bounding', () => {
@@ -175,6 +206,36 @@ test('animator/cockpitAnimator: setir slow-in/slow-out menuju target & LED antic
   // Over-rev berkedip biru (shift light flash)
   computeShiftLedColors(0.95, 0.125, leds); // floor(0.125*16)=2 (even) → flash
   assert.equal(leds[0], 0x38bdf8);
+});
+
+test('animator/handsRig: grip slide di setir + wrist overlap + breathing', () => {
+  const rig = new DriverHandsAnimator();
+  const grip = createHandGripState();
+
+  // Setir lurus: tangan tepat di 9 & 3 o'clock, tanpa twist
+  rig.step(0, 0, 1 / 60, 0, grip);
+  assert.ok(Math.abs(grip.rightGripAngleRad - Math.PI / 2) < 1e-9);
+  assert.ok(Math.abs(grip.leftGripAngleRad + Math.PI / 2) < 1e-9);
+  assert.ok(Math.abs(grip.wristCompRad) < 1e-6);
+
+  // Setir mendekati batas: grip meluncur ke bawah rim (maks GRIP_SLIDE_LIMIT_RAD)
+  rig.reset();
+  rig.step(1.6, 0, 1 / 60, 0.1, grip);
+  const slideR = grip.rightGripAngleRad - Math.PI / 2;
+  assert.ok(slideR > 0.15, 'grip should slide near the wheel lock');
+  assert.ok(slideR <= 0.21 + 1e-9, 'slide must stay within GRIP_SLIDE_LIMIT_RAD');
+  // Arah slide mengikuti arah putaran setir
+  rig.reset();
+  rig.step(-1.6, 0, 1 / 60, 0.1, grip);
+  assert.ok(grip.rightGripAngleRad - Math.PI / 2 < -0.15);
+
+  // Wrist overlap: steady state = -0.35 * sudut setir (tangan tidak ikut memuntir penuh)
+  rig.reset();
+  for (let i = 0; i < 90; i++) rig.step(0.8, 0, 1 / 60, i / 60, grip);
+  assert.ok(Math.abs(grip.wristCompRad + 0.35 * 0.8) < 0.02, 'wrist compensation should settle at -0.35*psi');
+
+  // Breathing halus & finite
+  assert.ok(Math.abs(grip.breathX) < 0.01 && Number.isFinite(grip.breathY));
 });
 
 // ───────────────────────────── ARSITEKTUR ENGINE ─────────────────────────────

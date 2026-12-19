@@ -38,6 +38,12 @@ import {
   type WindshieldUniforms,
 } from '../graphics/windshield';
 import { computeShiftLedColors } from '../animator/cockpitAnimator';
+import {
+  createHandGripState,
+  DriverHandsAnimator,
+  type HandGripState,
+} from '../animator/handsRig';
+import { createDriverHands, type DriverHandsRig } from './driverHands';
 import { getCockpitProfile, type CockpitProfile, type SteeringWheelStyle } from '../cockpitProfiles';
 import type { TimeTheme } from '../../types';
 
@@ -57,7 +63,10 @@ export interface CockpitUpdateParams {
   x: number;
   z: number;
   yaw: number;
+  /** Sudut roda fisika mentah (rad) — untuk roda depan terbuka F1 */
   steerAngle: number;
+  /** Sudut visual setir final yang sudah dianimasikan (rad) */
+  wheelAngleRad: number;
   wheelSpin: number;
   wheelVibrationRad: number;
   rightPaddlePull: number;
@@ -94,6 +103,7 @@ interface BuiltInteriorHandles {
   shiftLedMats: THREE.MeshBasicMaterial[];
   f1FrontSteerPivots: THREE.Group[];
   f1FrontWheelSpinMeshes: THREE.Object3D[];
+  driverHands: DriverHandsRig;
   disposeables: {
     geometries: THREE.BufferGeometry[];
     materials: THREE.Material[];
@@ -117,6 +127,8 @@ function buildSteeringWheel(
   rightPaddle: THREE.Object3D | null;
   leftPaddle: THREE.Object3D | null;
   shiftLedMats: THREE.MeshBasicMaterial[];
+  gripRadius: number;
+  gripZ: number;
 } {
   const pivot = new THREE.Group();
   const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
@@ -137,6 +149,9 @@ function buildSteeringWheel(
   pivot.add(colShaft);
 
   const shiftLedMats: THREE.MeshBasicMaterial[] = [];
+  // Jari-jari grip tangan pembalap (posisi 9 & 3 o'clock pada rim/handle)
+  let gripRadius = 0.15;
+  let gripZ = 0.006;
 
   let rightPaddle: THREE.Object3D | null = null;
   let leftPaddle: THREE.Object3D | null = null;
@@ -145,6 +160,8 @@ function buildSteeringWheel(
     const isF1 = style === 'f1-yoke';
     const plateW = isF1 ? 0.26 : 0.285;
     const plateH = isF1 ? 0.135 : 0.145;
+    gripRadius = plateW * 0.46; // handle grip samping (sama dengan posisi handle)
+    gripZ = 0.006;
 
     // Carbon butterfly center chassis plate
     const plate = new THREE.Mesh(
@@ -280,6 +297,8 @@ function buildSteeringWheel(
     const rimRadius = isClassic ? 0.162 : isSuv ? 0.16 : isHex ? 0.146 : 0.15;
     const rimTube = isClassic ? 0.0125 : isSuv ? 0.019 : isDrift ? 0.0165 : 0.0155;
     const dishDepth = isDrift ? 0.036 : 0.006;
+    gripRadius = rimRadius;
+    gripZ = dishDepth;
 
     // Build rim using TorusGeometry sculpted subtly for flat-bottom / hexagonal profile
     const rimGeo = trackGeo(new THREE.TorusGeometry(rimRadius, rimTube, 12, isHex ? 12 : 36));
@@ -408,7 +427,7 @@ function buildSteeringWheel(
 
   void profile;
 
-  return { pivot, rightPaddle, leftPaddle, shiftLedMats };
+  return { pivot, rightPaddle, leftPaddle, shiftLedMats, gripRadius, gripZ };
 }
 
 function buildArchetypeInterior(
@@ -1049,6 +1068,24 @@ function buildArchetypeInterior(
   wheelBuilt.pivot.rotation.x = profile.archetype === 'formula-open' ? -0.14 : -0.2;
   group.add(wheelBuilt.pivot);
 
+  // =========================================================================
+  // 5. TANGAN PEMBALAP — sarung tangan + lengan IK yang mencengkeram setir
+  //    (trik animator: grip slide + wrist overlap; matematika: two-bone IK)
+  // =========================================================================
+  const gloveBase = new THREE.Color(profile.leatherHex).multiplyScalar(0.5);
+  const driverHands = createDriverHands({
+    wheelX: profile.driverX,
+    wheelY,
+    wheelZ,
+    gripRadius: wheelBuilt.gripRadius,
+    gripZ: wheelBuilt.gripZ,
+    shoulderSpread: profile.archetype === 'formula-open' ? 0.185 : 0.21,
+    gloveHex: `#${gloveBase.getHexString()}`,
+    sleeveHex: profile.dashTopHex,
+    accentHex: profile.stitchHex || accentHex,
+  });
+  group.add(driverHands.root);
+
   // Never cast shadows from interior cockpit geometry (saves shadow pass draw calls!)
   group.traverse((obj) => {
     obj.castShadow = false;
@@ -1063,6 +1100,7 @@ function buildArchetypeInterior(
     shiftLedMats: wheelBuilt.shiftLedMats,
     f1FrontSteerPivots,
     f1FrontWheelSpinMeshes,
+    driverHands,
     disposeables: { geometries, materials },
   };
 }
@@ -1094,13 +1132,19 @@ export function createCockpitRig(initialSpec: LuxuryCarSpec): CockpitRig {
   let activeTitle = `${initialSpec.brand} ${initialSpec.name}`;
   let activeHandles: BuiltInteriorHandles | null = null;
   let lastDashDrawMs = 0;
+  // Animator tangan pembalap (grip slide + wrist overlap) — persist antar rebuild
+  const handsAnimator = new DriverHandsAnimator();
+  const handGripState: HandGripState = createHandGripState();
+  let lastHandsTimeSec = 0;
 
   const rebuildInterior = (spec: LuxuryCarSpec, colorHex: string, accentHex: string) => {
     if (activeHandles) {
       root.remove(activeHandles.group);
+      activeHandles.driverHands.dispose();
       activeHandles.disposeables.geometries.forEach((g) => g.dispose());
       activeHandles.disposeables.materials.forEach((m) => m.dispose());
       activeHandles = null;
+      handsAnimator.reset();
     }
     activeProfile = getCockpitProfile(spec);
     activeTitle = `${spec.brand} ${spec.name}`;
@@ -1161,9 +1205,15 @@ export function createCockpitRig(initialSpec: LuxuryCarSpec): CockpitRig {
       root.rotateX(p.bodyPitch * 0.58);
       root.rotateZ(-p.bodyRoll * 0.72);
 
-      // Steering wheel rotation + force-feedback kerb/engine micro-vibration
-      activeHandles.wheelPivot.rotation.z =
-        p.steerAngle * activeProfile.wheelLockMult + p.wheelVibrationRad;
+      // Steering wheel rotation: sudut visual final + force-feedback micro-jitter
+      // (wheelAngleRad sudah memuat rasio setir dari pov/animator/cockpitAnimator)
+      activeHandles.wheelPivot.rotation.z = p.wheelAngleRad + p.wheelVibrationRad;
+
+      // Tangan pembalap: animator grip (trik animator) + IK lengan (matematika)
+      const handsDt = Math.max(0.001, Math.min(0.05, p.timeSec - lastHandsTimeSec));
+      lastHandsTimeSec = p.timeSec;
+      handsAnimator.step(p.wheelAngleRad, p.wheelVibrationRad, handsDt, p.timeSec, handGripState);
+      activeHandles.driverHands.update(activeHandles.wheelPivot, handGripState);
 
       // Animated Paddle Shifter Pulls (animator follow-through on upshift / downshift!)
       if (activeHandles.rightPaddle) {

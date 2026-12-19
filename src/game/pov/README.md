@@ -46,6 +46,7 @@ zero-allocation, aman dipanggi 144× per detik).
 | `easing.ts` | `damp` eksponensial frame-rate independent, `smoothstep`, `easeOutBack` (overshoot), interpolasi sudut wrap-around pada lingkaran S¹ (`lerpAngle`) | Penner, *Programming Macromedia Flash MX*; Holmér, *Frame-rate independent damping* (2023) |
 | `steering.ts` | **Geometri Ackermann** (roda dalam lebih tajam: `δ = atan(L/(R∓t/2))`), rasio setir sensitif-kecepatan, torsi self-centering ban | Ackermann (c. 1817); teori *aligning torque* dinamika kendaraan (Milliken & Milliken, *Race Car Vehicle Dynamics*) |
 | `harmonics.ts` | Getaran mesin sebagai **deret Fourier** orde mesin: `v(t) = a₁sin(2πf₁t) + a₂sin(2πf₂t)`, frekuensi naik dengan RPM (EV hening) | Fourier (1822); analisis NVH otomotif standar |
+| `ik.ts` | **Inverse kinematics dua tulang** analitik (hukum cosinus segitiga root–siku–target) untuk lengan pembalap; vektor pole mengontrol arah tekukan siku; kasus over-reach di-clamp (stretch 0..1) | Craig, *Introduction to Robotics: Mechanics and Planning*, ch. 3 |
 
 ## 2. `animator/` — Trik Animator
 
@@ -57,6 +58,7 @@ Animation*, 1981) diterapkan pada kamera & interior:
 | `headRig.ts` | **Anticipation** — mata menoleh ke apex tikungan *sebelum* mobil berbelok (look-to-apex). **Follow-through** — tendangan momentum saat ganti gigi memundurkan badan lalu kembali lembut. **Secondary motion** — napas halus (micro-sway ~2 mm), getaran harmonik mesin, hentakan kerb. Semua lewat pegas orde-2 (slow-in/slow-out otomatis) |
 | `cameraShake.ts` | **Trauma shake** ala industri (Eiserloh, *1080 Flavors of Camera Shake*, GDC 2016): game menambah trauma 0..1, magnitudo = trauma² — benturan kecil halus, trauma penuh menggoyang kuat. Lintasan **arcs** (noise fBm, bukan kedut acak), **layers of motion** (oktaf rendah = goyangan badan, oktaf tinggi = getaran gigi) |
 | `cockpitAnimator.ts` | **Slow-in / slow-out** pada setir (damping eksponensial + rate limit seperti roda fisik), **overshoot & settle** mikro saat counter-steer, LED shift bar sebagai **anticipation** menuju redline (menyala berurutan sebelum ganti gigi) |
+| `handsRig.ts` | **Glued grip + grip slide** — tangan mengikuti setir di posisi 9 & 3 o'clock, lalu titik cengkeraman meluncur ~12° ke bawah rim saat setir mendekati batas putar (pergelangan tidak "patah"). **Overlap/lag** — twist pergelangan memakai sudut setir ter-damp (tangan mengikuti dengan berat). **Breathing** — micro-sway lengan saat menunggu lampu start |
 
 ## 3. `graphics/` — Jurnal Grafika Komputer
 
@@ -79,6 +81,7 @@ Nystrom, *Game Programming Patterns*):
 | `povPipeline.ts` | **Update loop berfase tetap** — SIMULASI → ANIMASI → PRESENTASI, urutan deterministik tiap frame (sistem tidak pernah membaca "masa depan"). **Event queue** — hantaman/trauma dari gameplay diantrekan, dieksekusi di awal fase simulasi (bebas glitch order-dependent). Zero-GC hot path |
 | `cameraDirector.ts` | **Sistem kamera terpusat** (camera service): pose kursi lokal → pose kamera dunia; "glance behind" (menoleh ke belakang) sebagai spring sudut; look-to-apex; horizon-lock roll. Kamera tidak pernah dipindah instan |
 | `cockpitView.ts` | **Scene graph subtree** interior (parent-child THREE.Group yang ikut transform sasis), **data-driven flyweight** (100 mobil berbagi 10 profil arketipe), **resource lifecycle** (geometry/material dicatat → `dispose()`), kebijakan shadow batch-friendly |
+| `driverHands.ts` | Tangan & lengan pembalap: geometri prosedural (kepalan + 4 jari melengkung di rim + ibu jari + manset aksen), tangan mengikuti transform setir (grip = matrix setir × titik rim), lengan dirakit tiap frame dengan **IK dua tulang** (`math/ik.ts`) dari jangkar bahu di kursi |
 
 ---
 

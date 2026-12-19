@@ -54,6 +54,18 @@ export {
   DEFAULT_LED_PALETTE,
 } from './animator/cockpitAnimator';
 export {
+  DriverHandsAnimator,
+  createHandGripState,
+  GRIP_SLIDE_LIMIT_RAD,
+  type HandGripState,
+} from './animator/handsRig';
+export {
+  createDriverHands,
+  type DriverHandsConfig,
+  type DriverHandsRig,
+} from './engine/driverHands';
+export { solveTwoBoneIK, vec3, type Vec3 } from './math/ik';
+export {
   getCockpitProfile,
   type CockpitProfile,
   type CockpitArchetype,
