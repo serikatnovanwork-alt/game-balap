@@ -60,7 +60,8 @@ typedef struct {
 static PkgEntry g_files[MAX_FILES];
 static int g_fileCount = 0;
 static unsigned long long g_dataStart = 0;
-static HANDLE g_exeFile = INVALID_HANDLE_VALUE;
+static unsigned char *g_data = NULL; /* SELURUH blob aset di memori — bebas race I/O */
+static unsigned long long g_dataSize = 0;
 static HANDLE g_mutex = NULL;
 static NOTIFYICONDATAW g_tray;
 static HWND g_msgWnd = NULL;
@@ -116,50 +117,72 @@ static size_t urlDecode(char *s) {
   return w;
 }
 
-/* Baca seluruh arsip dari badan exe sendiri. */
+/* Baca seluruh arsip dari badan exe sendiri ke MEMORI.
+ * Desain (arsitektur): semua permintaan HTTP dilayani dari buffer immutable
+ * hasil satu kali baca saat startup — TIDAK ADA handle file yang dibagikan
+ * antar thread, sehingga tidak ada lagi race pointer-posisi-file yang dulu
+ * mengacak byte GLB saat browser memuat aset secara paralel. */
 static int loadPackage(void) {
   wchar_t exePath[MAX_PATH];
   GetModuleFileNameW(NULL, exePath, MAX_PATH);
-  g_exeFile = CreateFileW(exePath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-  if (g_exeFile == INVALID_HANDLE_VALUE) return 0;
+  HANDLE exeFile = CreateFileW(exePath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+  if (exeFile == INVALID_HANDLE_VALUE) return 0;
 
   LARGE_INTEGER fsize;
-  if (!GetFileSizeEx(g_exeFile, &fsize) || fsize.QuadPart < 64) return 0;
+  if (!GetFileSizeEx(exeFile, &fsize) || fsize.QuadPart < 64) { CloseHandle(exeFile); return 0; }
 
   /* Footer 32 byte di akhir file */
   unsigned char footer[32];
   LARGE_INTEGER off;
   off.QuadPart = fsize.QuadPart - 32;
-  SetFilePointerEx(g_exeFile, off, NULL, FILE_BEGIN);
+  SetFilePointerEx(exeFile, off, NULL, FILE_BEGIN);
   DWORD got = 0;
-  if (!ReadFile(g_exeFile, footer, 32, &got, NULL) || got != 32) return 0;
-  if (memcmp(footer, "APEXPKG1", 8) != 0) return 0;
+  if (!ReadFile(exeFile, footer, 32, &got, NULL) || got != 32) { CloseHandle(exeFile); return 0; }
+  if (memcmp(footer, "APEXPKG1", 8) != 0) { CloseHandle(exeFile); return 0; }
 
   unsigned long long tableOffset, count;
   memcpy(&g_dataStart, footer + 8, 8);
   memcpy(&tableOffset, footer + 16, 8);
   memcpy(&count, footer + 24, 8);
-  if (count == 0 || count > MAX_FILES) return 0;
+  if (count == 0 || count > MAX_FILES) { CloseHandle(exeFile); return 0; }
 
-  /* Baca tabel entri */
+  /* Baca tabel entri (sekali, single-threaded) */
   off.QuadPart = (LONGLONG)tableOffset;
-  SetFilePointerEx(g_exeFile, off, NULL, FILE_BEGIN);
+  SetFilePointerEx(exeFile, off, NULL, FILE_BEGIN);
 
   for (unsigned long long i = 0; i < count; i++) {
     unsigned int pathLen = 0;
-    if (!ReadFile(g_exeFile, &pathLen, 4, &got, NULL) || got != 4 || pathLen >= 512) return 0;
+    if (!ReadFile(exeFile, &pathLen, 4, &got, NULL) || got != 4 || pathLen >= 512) { CloseHandle(exeFile); return 0; }
     char path[512];
-    if (!ReadFile(g_exeFile, path, pathLen, &got, NULL) || got != pathLen) return 0;
+    if (!ReadFile(exeFile, path, pathLen, &got, NULL) || got != pathLen) { CloseHandle(exeFile); return 0; }
     path[pathLen] = 0;
     unsigned long long foff, fsz;
-    if (!ReadFile(g_exeFile, &foff, 8, &got, NULL) || got != 8) return 0;
-    if (!ReadFile(g_exeFile, &fsz, 8, &got, NULL) || got != 8) return 0;
+    if (!ReadFile(exeFile, &foff, 8, &got, NULL) || got != 8) { CloseHandle(exeFile); return 0; }
+    if (!ReadFile(exeFile, &fsz, 8, &got, NULL) || got != 8) { CloseHandle(exeFile); return 0; }
     strncpy(g_files[g_fileCount].path, path, 511);
     g_files[g_fileCount].path[511] = 0;
     g_files[g_fileCount].offset = foff;
     g_files[g_fileCount].size = fsz;
     g_fileCount++;
   }
+
+  /* Muat seluruh region blob ke memori, lalu tutup file — aman untuk thread. */
+  g_dataSize = tableOffset - g_dataStart;
+  if (g_dataSize == 0 || g_dataSize > (unsigned long long)fsize.QuadPart) { CloseHandle(exeFile); return 0; }
+  g_data = (unsigned char *)malloc((size_t)g_dataSize);
+  if (!g_data) { CloseHandle(exeFile); return 0; }
+  off.QuadPart = (LONGLONG)g_dataStart;
+  SetFilePointerEx(exeFile, off, NULL, FILE_BEGIN);
+  unsigned long long remaining = g_dataSize;
+  unsigned char *cursor = g_data;
+  while (remaining > 0) {
+    DWORD want = (DWORD)(remaining > 0x40000000ULL ? 0x40000000ULL : remaining);
+    DWORD rd = 0;
+    if (!ReadFile(exeFile, cursor, want, &rd, NULL) || rd == 0) { free(g_data); g_data = NULL; CloseHandle(exeFile); return 0; }
+    cursor += rd;
+    remaining -= rd;
+  }
+  CloseHandle(exeFile);
   return g_fileCount > 0;
 }
 
@@ -207,21 +230,21 @@ static void sendResponse(SOCKET s, const char *path, int isHead) {
   sendAll(s, header, hlen);
   if (isHead) return;
 
-  /* Kirim isi file dari arsip, chunk per chunk */
-  char *chunk = (char *)malloc(SEND_CHUNK);
-  if (!chunk) return;
-  LARGE_INTEGER off;
-  off.QuadPart = (LONGLONG)(g_dataStart + f->offset);
-  SetFilePointerEx(g_exeFile, off, NULL, FILE_BEGIN);
-  unsigned long long remaining = f->size;
-  while (remaining > 0) {
-    DWORD want = (DWORD)(remaining > SEND_CHUNK ? SEND_CHUNK : remaining);
-    DWORD rd = 0;
-    if (!ReadFile(g_exeFile, chunk, want, &rd, NULL) || rd == 0) break;
-    sendAll(s, chunk, (int)rd);
-    remaining -= rd;
+  /* Kirim isi file dari salinan memori (immutable, bebas race antar thread) */
+  if (f->offset + f->size > g_dataSize) {
+    const char *bad = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 5\r\nConnection: close\r\n\r\nError";
+    sendAll(s, bad, (int)strlen(bad));
+    return;
   }
-  free(chunk);
+  const unsigned char *src = g_data + f->offset;
+  unsigned long long remaining = f->size;
+  const unsigned long long CHUNK = SEND_CHUNK;
+  while (remaining > 0) {
+    int want = (int)(remaining > CHUNK ? CHUNK : remaining);
+    sendAll(s, (const char *)src, want);
+    src += want;
+    remaining -= (unsigned long long)want;
+  }
 }
 
 static DWORD WINAPI connThread(LPVOID arg) {
@@ -452,7 +475,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdLine, int showCmd) 
   Shell_NotifyIconW(NIM_DELETE, &g_tray);
   KillTimer(g_msgWnd, TIMER_IDLE);
   WSACleanup();
-  if (g_exeFile != INVALID_HANDLE_VALUE) CloseHandle(g_exeFile);
+  free(g_data);
+  g_data = NULL;
   if (g_mutex) CloseHandle(g_mutex);
   return 0;
 }
