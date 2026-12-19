@@ -1,16 +1,48 @@
+/**
+ * =============================================================================
+ *  POV / ARSITEKTUR ENGINE — Perakit Scene-Graph Interior Kabin (Cockpit Rig)
+ * =============================================================================
+ *
+ *  Modul ini menerapkan pola arsitektur engine (Jason Gregory, "Game Engine
+ *  Architecture", 3rd ed.):
+ *
+ *  • SCENE GRAPH SUBTREE — seluruh interior kabin dibangun sebagai satu
+ *    THREE.Group bersarang (`PlayerCockpitRig`) yang ikut transform sasis
+ *    (posisi, yaw, pitch, roll) — hierarki parent-child khas scene graph.
+ *  • DATA-DRIVEN FLYWEIGHT — 100 mobil berbagi 10 arketipe profil
+ *    (`cockpitProfiles.ts`): data konfigurasi ringan, geometri dibangun
+ *    on-demand saat mobil ganti (rebuild), lalu resource lama di-dispose.
+ *  • RESOURCE LIFECYCLE — semua geometry/material yang dibuat dicatat di
+ *    `disposeables` dan dibebaskan saat rebuild/dispose (tidak ada leak GPU).
+ *  • BATCH-FRIENDLY SHADOW POLICY — interior tidak ikut shadow pass
+ *    (castShadow = false): kabin selalu dekat kamera, bayangan self-shadow
+ *    tidak terlihat namun menghemat draw call shadow map.
+ *
+ *  Setir, paddle, LED shift, klaster instrumen, kaca spion virtual, dan
+ *  kaca depan Fresnel dirakit di sini dari modul graphics/ + animator/.
+ */
+
 import * as THREE from 'three';
-import type { LuxuryCarSpec } from './carCatalog';
-import { renderCockpitCluster } from './cockpitCluster';
+import type { LuxuryCarSpec } from '../../carCatalog';
+import { renderCockpitCluster } from '../graphics/clusterDisplay';
 import {
   createCockpitSharedTextures,
-  createVirtualMirrorMaterial,
-  createWindshieldShaderMaterial,
   type CockpitSharedTextures,
+} from '../graphics/interiorTextures';
+import {
+  createVirtualMirrorMaterial,
   type VirtualMirrorUniforms,
+} from '../graphics/virtualMirror';
+import {
+  createWindshieldShaderMaterial,
   type WindshieldUniforms,
-} from './cockpitMaterials';
-import { getCockpitProfile, type CockpitProfile, type SteeringWheelStyle } from './cockpitProfiles';
-import type { TimeTheme } from './types';
+} from '../graphics/windshield';
+import { computeShiftLedColors } from '../animator/cockpitAnimator';
+import { getCockpitProfile, type CockpitProfile, type SteeringWheelStyle } from '../cockpitProfiles';
+import type { TimeTheme } from '../../types';
+
+/** Scratch buffer warna LED shift (dipakai ulang tiap frame, zero-GC). */
+const ledColorScratch: number[] = new Array(16).fill(0x1b2230);
 
 export interface MirrorRivalBlip {
   /** Lateral offset relative to player (+right, -left) in meters */
@@ -105,7 +137,6 @@ function buildSteeringWheel(
   pivot.add(colShaft);
 
   const shiftLedMats: THREE.MeshBasicMaterial[] = [];
-  const ledColors = [0x22c55e, 0x22c55e, 0x84cc16, 0xfacc15, 0xf97316, 0xef4444, 0xef4444, 0x38bdf8, 0x38bdf8];
 
   let rightPaddle: THREE.Object3D | null = null;
   let leftPaddle: THREE.Object3D | null = null;
@@ -375,8 +406,6 @@ function buildSteeringWheel(
     }
   }
 
-  // Silence unused warning if ledColors referenced in update
-  void ledColors;
   void profile;
 
   return { pivot, rightPaddle, leftPaddle, shiftLedMats };
@@ -1114,8 +1143,6 @@ export function createCockpitRig(initialSpec: LuxuryCarSpec): CockpitRig {
 
   applyMirrorTheme('sunset', mirrorUniforms, windshieldUniforms);
 
-  const ledPalette = [0x22c55e, 0x22c55e, 0x84cc16, 0xfacc15, 0xf97316, 0xef4444, 0xef4444, 0x38bdf8, 0x38bdf8];
-
   return {
     root,
     getProfile: () => activeProfile,
@@ -1161,19 +1188,12 @@ export function createCockpitRig(initialSpec: LuxuryCarSpec): CockpitRig {
       mirrorUniforms.uRival0.value.set(p.rival0.lateralX, p.rival0.distBehind, p.rival0.active);
       mirrorUniforms.uRival1.value.set(p.rival1.lateralX, p.rival1.distBehind, p.rival1.active);
 
-      // Shift LED strip animation
+      // Shift LED strip animation (trik animator "anticipation" — lihat pov/animator)
       const rpmNorm = Math.max(0, Math.min(1, p.rpm / Math.max(1, p.maxRpm)));
-      const flash = rpmNorm > 0.92 && Math.floor(p.timeSec * 16) % 2 === 0;
       const leds = activeHandles.shiftLedMats;
+      computeShiftLedColors(rpmNorm, p.timeSec, ledColorScratch);
       for (let i = 0; i < leds.length; i++) {
-        const threshold = 0.52 + (i / Math.max(1, leds.length)) * 0.4;
-        if (flash) {
-          leds[i].color.setHex(0x38bdf8);
-        } else if (rpmNorm >= threshold) {
-          leds[i].color.setHex(ledPalette[i % ledPalette.length]);
-        } else {
-          leds[i].color.setHex(0x1b2230);
-        }
+        leds[i].color.setHex(ledColorScratch[i % ledColorScratch.length]);
       }
 
       // 20Hz high-contrast CanvasTexture cluster update

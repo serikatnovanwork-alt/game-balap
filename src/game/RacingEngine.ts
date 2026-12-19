@@ -3,8 +3,14 @@ import { RacingAudio } from './audio';
 import { getLuxuryCarById, LUXURY_CARS } from './carCatalog';
 import { createSportsCar, type CarRig } from './carModel';
 import { buildCircuitEnvironment, type CircuitEnvironment } from './circuitScene';
-import { CockpitHeadSpring, createHeadPhysicsOutput, type HeadPhysicsOutput } from './cockpitPhysics';
-import { createCockpitRig, type CockpitRig, type MirrorRivalBlip } from './cockpitView';
+import {
+  createCockpitRig,
+  createPovSystem,
+  type CockpitRig,
+  type MirrorRivalBlip,
+  type PovCarTelemetry,
+  type PovSystem,
+} from './pov';
 import { RaceEffectsPool } from './particles';
 import {
   computeAiInput,
@@ -93,13 +99,12 @@ export class RacingEngine {
   private countdownTimer = 0;
   private countdownStep = 0;
   private raceTimeMs = 0;
-  private cameraMode: CameraMode = 'chase_close';
+  private cameraMode: CameraMode = 'cockpit';
 
   private bannerText: string | null = null;
   private bannerKind: 'info' | 'warning' | 'best' | 'drift' | null = null;
   private bannerTimer = 0;
 
-  private shakeTrauma = 0;
   private hitstopTimer = 0;
   private orbitAngle = 0.55;
   private timeSec = 0;
@@ -110,12 +115,32 @@ export class RacingEngine {
   private backfireAudioCooldown = 0;
   private crowdSurge = 0;
 
-  // Spring camera & vestibular G-force cockpit head state
+  // ── POV "kursi pembalap" — pipeline terpisah per pendekatan (src/game/pov) ──
+  // math + animator + graphics + engine bekerja sama lewat satu PovSystem.
   private camPos = new THREE.Vector3(0, 5, 10);
   private camLook = new THREE.Vector3(0, 1, 0);
   private camFov = 60;
-  private headSpring = new CockpitHeadSpring();
-  private headOut: HeadPhysicsOutput = createHeadPhysicsOutput();
+  private pov: PovSystem = createPovSystem();
+  private povTelemetry: PovCarTelemetry = {
+    x: 0,
+    z: 0,
+    yaw: 0,
+    speedMs: 0,
+    maxSpeedMs: MAX_SPEED_MS,
+    lateralSpeed: 0,
+    steerAngle: 0,
+    bodyRoll: 0,
+    bodyPitch: 0,
+    rpmNorm: 0,
+    nitroActive: false,
+    drifting: false,
+    onKerb: false,
+    didShift: false,
+    shiftDirection: 0,
+    lookBack: false,
+    dt: 1 / 60,
+    timeSec: 0,
+  };
   private playerPrevGear = 1;
   private playerDidShift = false;
   private playerShiftDir: 1 | -1 | 0 = 0;
@@ -295,7 +320,7 @@ export class RacingEngine {
     const playerColors = this.resolvePlayerColors();
     this.cockpit.setCarSpec(playerSpec, playerColors.hex, playerColors.accentHex);
     this.cockpit.setTheme(this.config.theme);
-    this.headSpring.reset();
+    this.pov.reset();
     const grid = spawnGridPositions(this.track, 6);
     const maxAnisotropy = this.renderer.capabilities.getMaxAnisotropy();
 
@@ -473,17 +498,17 @@ export class RacingEngine {
   }
 
   public cycleCamera(): CameraMode {
-    const order: CameraMode[] = ['chase_close', 'cockpit', 'chase_far', 'hood'];
+    const order: CameraMode[] = ['cockpit', 'chase_close', 'chase_far', 'hood'];
     const idx = order.indexOf(this.cameraMode);
     this.cameraMode = order[(idx + 1) % order.length];
-    this.headSpring.reset();
+    this.pov.reset();
     this.pushHudSnapshot();
     return this.cameraMode;
   }
 
   public setCameraMode(mode: CameraMode): void {
     this.cameraMode = mode;
-    this.headSpring.reset();
+    this.pov.reset();
     this.pushHudSnapshot();
   }
 
@@ -499,10 +524,9 @@ export class RacingEngine {
     this.bannerText = null;
     this.bannerKind = null;
     this.bannerTimer = 0;
-    this.shakeTrauma = 0;
     this.hitstopTimer = 0;
     this.crowdSurge = skipCountdown ? 0.9 : 0.45;
-    this.headSpring.reset();
+    this.pov.reset();
     this.playerPrevGear = 1;
     this.playerDidShift = false;
     this.playerShiftDir = 0;
@@ -999,7 +1023,7 @@ export class RacingEngine {
           if (res.collision) {
             this.effects.spawnSparks(res.collision.x, res.collision.z, 14);
             if (res.collision.isPlayerInvolved) {
-              this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.35 + res.collision.intensity * 0.55);
+              this.pov.addImpact(res.collision.intensity);
               if (res.collision.intensity > 0.45) {
                 this.hitstopTimer = 0.038;
               }
@@ -1012,7 +1036,7 @@ export class RacingEngine {
         for (const hit of carHits) {
           this.effects.spawnSparks(hit.x, hit.z, 12);
           if (hit.isPlayerInvolved) {
-            this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.28 + hit.intensity * 0.48);
+            this.pov.addImpact(hit.intensity * 0.85);
             if (hit.intensity > 0.5) {
               this.hitstopTimer = 0.032;
             }
@@ -1193,19 +1217,46 @@ export class RacingEngine {
     this._vRight.set(rx, 0, rz);
 
     const speedRatio = Math.max(0, Math.min(1.2, Math.abs(player.speed) / MAX_SPEED_MS));
-    const isCockpitActive = this.cameraMode === 'cockpit' && !lookBack && (this.phase === 'countdown' || this.phase === 'playing');
+    // POV pembalap tetap aktif saat menengok ke belakang — yang menoleh adalah
+    // kepala (glance spring di CameraDirector), kamera tetap di kursi pembalap.
+    const isCockpitActive = this.cameraMode === 'cockpit' && (this.phase === 'countdown' || this.phase === 'playing');
 
     this.cockpit.root.visible = isCockpitActive;
     if (this.rigs[0]) {
       this.rigs[0].root.visible = !isCockpitActive;
     }
 
-    // Smooth dynamic FOV (derived per car cockpit archetype vs chase camera)
     const cockpitProfile = this.cockpit.getProfile();
-    const targetFov = lookBack
-      ? 64
-      : isCockpitActive
-        ? this.headOut.fovDeg
+
+    // ── Pipeline POV (src/game/pov): sim (pegas kepala) → anim (setir/shake) → present (pose) ──
+    const t = this.povTelemetry;
+    t.x = player.x;
+    t.z = player.z;
+    t.yaw = player.yaw;
+    t.speedMs = player.speed;
+    t.maxSpeedMs = MAX_SPEED_MS;
+    t.lateralSpeed = player.lateralSpeed;
+    t.steerAngle = player.steerAngle;
+    t.bodyRoll = player.bodyRoll;
+    t.bodyPitch = player.bodyPitch;
+    t.rpmNorm = Math.max(0, Math.min(1, player.rpm / Math.max(1, MAX_RPM)));
+    t.nitroActive = player.nitroActive;
+    t.drifting = player.drifting;
+    t.onKerb = player.surface === 'kerb';
+    t.didShift = this.playerDidShift;
+    t.shiftDirection = this.playerShiftDir;
+    t.lookBack = lookBack;
+    t.dt = dt;
+    t.timeSec = this.timeSec;
+    const pose = this.pov.update(cockpitProfile, t, isCockpitActive ? 0.18 : 0.5).pose;
+    this.playerDidShift = false;
+    this.playerShiftDir = 0;
+
+    // Smooth dynamic FOV (cockpit: FOV dinamis HeadRig; chase: speed stretch)
+    const targetFov = isCockpitActive
+      ? pose.fovDeg
+      : lookBack
+        ? 64
         : 62 + speedRatio * 13 + (player.nitroActive ? 6 : 0);
     const fovAlpha = 1 - Math.exp(-5.5 * dt);
     this.camFov += (targetFov - this.camFov) * fovAlpha;
@@ -1215,30 +1266,6 @@ export class RacingEngine {
     }
 
     if (isCockpitActive) {
-      const rpmNorm = Math.max(0, Math.min(1, player.rpm / Math.max(1, MAX_RPM)));
-      this.headSpring.step(
-        cockpitProfile,
-        {
-          dt,
-          speedMs: player.speed,
-          maxSpeedMs: MAX_SPEED_MS,
-          lateralSpeed: player.lateralSpeed,
-          steerAngle: player.steerAngle,
-          bodyRoll: player.bodyRoll,
-          bodyPitch: player.bodyPitch,
-          rpmNorm,
-          nitroActive: player.nitroActive,
-          drifting: player.drifting,
-          onKerb: player.surface === 'kerb',
-          didShift: this.playerDidShift,
-          shiftDirection: this.playerShiftDir,
-          timeSec: this.timeSec,
-        },
-        this.headOut,
-      );
-      this.playerDidShift = false;
-      this.playerShiftDir = 0;
-
       // Find up to 2 closest rival cars behind the player for the zero-pass virtual mirror shader
       this._mirrorRival0.active = 0;
       this._mirrorRival0.distBehind = 999;
@@ -1272,12 +1299,12 @@ export class RacingEngine {
         x: player.x,
         z: player.z,
         yaw: player.yaw,
-        steerAngle: player.steerAngle,
+        steerAngle: pose.wheelVisualAngleRad,
         wheelSpin: player.wheelSpin,
-        wheelVibrationRad: this.headOut.wheelVibrationRad,
-        rightPaddlePull: this.headOut.rightPaddlePull,
-        leftPaddlePull: this.headOut.leftPaddlePull,
-        cabinBuzzY: this.headOut.cabinBuzzY,
+        wheelVibrationRad: pose.wheelVibrationRad,
+        rightPaddlePull: pose.rightPaddlePull,
+        leftPaddlePull: pose.leftPaddlePull,
+        cabinBuzzY: pose.cabinBuzzY,
         bodyRoll: player.bodyRoll,
         bodyPitch: player.bodyPitch,
         speedKmh: Math.abs(player.speed) * 3.6,
@@ -1292,30 +1319,16 @@ export class RacingEngine {
         rival1: this._mirrorRival1,
       });
 
-      // Second-order spring head position + look-to-apex gaze anticipation + horizon-lock roll
-      const eyeX = this.headOut.eyeOffsetX;
-      const eyeY = this.headOut.eyeOffsetY;
-      const eyeZ = this.headOut.eyeOffsetZ;
-      const lookDist = 26;
-      const apexShiftX = -Math.sin(this.headOut.apexYawRad) * lookDist;
-      const lookY = eyeY - 0.1 + Math.sin(this.headOut.lookPitchRad) * lookDist * 0.42;
-
-      this._vDesiredPos.set(
-        player.x + rx * eyeX + fx * eyeZ,
-        eyeY,
-        player.z + rz * eyeX + fz * eyeZ,
-      );
-      this._vDesiredLook.set(
-        player.x + fx * lookDist + rx * (eyeX + apexShiftX),
-        lookY,
-        player.z + fz * lookDist + rz * (eyeX + apexShiftX),
-      );
+      // Pose kursi pembalap dari CameraDirector (look-to-apex + glance behind)
+      this._vDesiredPos.set(pose.eyeX, pose.eyeY, pose.eyeZ);
+      this._vDesiredLook.set(pose.lookX, pose.lookY, pose.lookZ);
       this.camPos.copy(this._vDesiredPos);
       this.camLook.copy(this._vDesiredLook);
 
-      // Apply subtle vestibular horizon-lock camera roll around forward axis
-      const rollSin = Math.sin(this.headOut.cameraRollRad);
-      const rollCos = Math.cos(this.headOut.cameraRollRad);
+      // Vestibular horizon-lock camera roll + roll mikro dari trauma shake
+      const roll = pose.rollRad + pose.shakeRoll;
+      const rollSin = Math.sin(roll);
+      const rollCos = Math.cos(roll);
       this.camera.up.set(rx * rollSin, rollCos, rz * rollSin);
     } else if (this.cameraMode === 'hood' && !lookBack) {
       this.camera.up.set(0, 1, 0);
@@ -1350,17 +1363,11 @@ export class RacingEngine {
       this.camLook.lerp(this._vDesiredLook, la);
     }
 
-    this.shakeTrauma = Math.max(0, this.shakeTrauma - dt * 1.85);
-    const kerbShake = player.surface === 'kerb' && Math.abs(player.speed) > 10 ? (isCockpitActive ? 0.025 : 0.08) : 0;
-    const speedShake = speedRatio > 0.85 ? (isCockpitActive ? 0.007 : 0.022) * (speedRatio - 0.85) * 4 : 0;
-    const shakeMag = this.shakeTrauma * this.shakeTrauma * (isCockpitActive ? 0.18 : 0.5) + kerbShake + speedShake;
-
-    const sx = shakeMag * (Math.sin(this.timeSec * 67) * 0.65 + (Math.random() - 0.5) * 0.35);
-    const sy = shakeMag * (Math.cos(this.timeSec * 83) * 0.65 + (Math.random() - 0.5) * 0.35);
-
-    this.camera.position.set(this.camPos.x + sx, this.camPos.y + sy, this.camPos.z);
-    this.camera.lookAt(this.camLook.x, this.camLook.y + sy * 0.4, this.camLook.z);
+    // Shake (trauma + kerb/speed ambient) dari pipeline POV — berlaku semua mode kamera
+    this.camera.position.set(this.camPos.x + pose.shakeX, this.camPos.y + pose.shakeY, this.camPos.z);
+    this.camera.lookAt(this.camLook.x, this.camLook.y + pose.shakeY * 0.4, this.camLook.z);
   }
+
 
   private pushHudSnapshot(): void {
     const player = this.cars[0];

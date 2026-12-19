@@ -1,4 +1,21 @@
-import type { ClusterTheme, CockpitProfile } from './cockpitProfiles';
+/**
+ * =============================================================================
+ *  POV / JURNAL GRAFIKA KOMPUTER — Klaster Instrumen Kanvas (Canvas Texture)
+ * =============================================================================
+ *
+ *  Dasar teknis:
+ *  • DYNAMIC CANVAS TEXTURE — instrumen (speedometer, tachometer, gear, nitro)
+ *    digambar ke <canvas> 2D lalu diunggah sebagai tekstur GPU; tiga.js hanya
+ *    mengunggah ulang saat `needsUpdate` (dirottle 20 Hz — cukup untuk jarum
+ *    analog, hemat bandwidth upload).
+ *  • sRGB COLOR SPACE + ANISOTROPIC FILTERING — peta ditandai sRGB agar
+ *    warna tidak "pucat" di pipeline linear; anisotropy mempertajam klaster
+ *    yang dilihat pada sudut miring dari mata pembalap.
+ *  • Pembacaan kontras tinggi: jarum & angka dirancang mengikuti prinsip
+ *    legibility instrument cluster SAE J211 (kontras, ukuran sudut visual).
+ */
+
+import type { ClusterTheme, CockpitProfile } from '../cockpitProfiles';
 
 export interface ClusterTelemetry {
   speedKmh: number;

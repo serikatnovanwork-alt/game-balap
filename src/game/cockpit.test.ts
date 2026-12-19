@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getLuxuryCarById, LUXURY_CARS } from './carCatalog';
-import { CockpitHeadSpring, createHeadPhysicsOutput } from './cockpitPhysics';
-import { getCockpitProfile } from './cockpitProfiles';
+import { HeadRig, createHeadRigOutput } from './pov/animator/headRig';
+import { getCockpitProfile } from './pov/cockpitProfiles';
 
 test('all 100 luxury cars map to valid, ergonomic cockpit profiles covering all 10 archetypes', () => {
   assert.equal(LUXURY_CARS.length, 100);
@@ -58,9 +58,9 @@ test('car-specific cockpit authenticity matches real vehicle types', () => {
   assert.equal(monza.openTop, true);
 });
 
-test('CockpitHeadSpring second-order spring physics stays bounded and responds to gear shifts & G-force', () => {
-  const spring = new CockpitHeadSpring();
-  const out = createHeadPhysicsOutput();
+test('HeadRig second-order spring physics stays bounded and responds to gear shifts & G-force', () => {
+  const spring = new HeadRig();
+  const out = createHeadRigOutput();
   const f1Profile = getCockpitProfile(LUXURY_CARS.find((c) => c.modelKey === 'formula-racer')!);
   const execProfile = getCockpitProfile(LUXURY_CARS.find((c) => c.name.includes('Phantom'))!);
 
