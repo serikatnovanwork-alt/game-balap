@@ -45,8 +45,17 @@ export default function App() {
     engineRef.current = engine;
     setTrackData(engine.track);
 
-    // Support ?autostart=1 for instant entry into racing
+    // Support ?autostart=1, ?car=car-058, ?camera=cockpit for instant entry
     const params = new URLSearchParams(window.location.search);
+    const urlCar = params.get('car');
+    if (urlCar && LUXURY_CARS.some((c) => c.id === urlCar)) {
+      setConfig((prev) => ({ ...prev, playerCarId: urlCar }));
+      engine.setConfig({ playerCarId: urlCar });
+    }
+    const urlCamera = params.get('camera');
+    if (urlCamera === 'cockpit' || urlCamera === 'chase_close' || urlCamera === 'chase_far' || urlCamera === 'hood') {
+      engine.setCameraMode(urlCamera);
+    }
     if (params.get('autostart') === '1') {
       engine.startRace(true);
     }

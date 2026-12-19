@@ -16,10 +16,12 @@ export interface CircuitEnvironment {
   hemiLight: THREE.HemisphereLight;
   rimLight: THREE.DirectionalLight;
   showroomFillLight: THREE.DirectionalLight;
+  shadowHalfExtent: number;
+  shadowMapSize: number;
   applyTheme: (theme: TimeTheme, scene: THREE.Scene) => THREE.CanvasTexture;
   setCountdownLights: (step: number) => void;
   setShowroomMode: (active: boolean) => void;
-  update: (dt: number, timeSec: number, excitement?: number) => void;
+  update: (dt: number, timeSec: number, excitement?: number, camera?: THREE.Camera) => void;
   dispose: () => void;
 }
 
@@ -1003,7 +1005,9 @@ export function buildCircuitEnvironment(
     const cardsPerTree = 4;
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCoords.length);
     const foliageCards = new THREE.InstancedMesh(cardGeo, cardMat, treeCoords.length * cardsPerTree);
-    foliageCards.castShadow = !isSoftwareGl;
+    // Never rasterize 1,200+ alpha-tested foliage quads into the real-time shadow map
+    foliageCards.castShadow = false;
+    trunks.castShadow = false;
     const cTmp = new THREE.Color();
     const shades = [0x9eb892, 0x839e7a, 0xa8b896, 0x6f8769];
 
@@ -1082,19 +1086,21 @@ export function buildCircuitEnvironment(
   group.add(farMtnMesh);
 
   // 16. Outdoor Lighting Rig + Showroom Fill Light (mounted on group for clean disposal on circuit switch!)
+  // Tight 1024x1024 shadow frustum (d=64 -> 0.125m/texel, sharper than 2048^2 @ d=140 at 1/4 GPU pixel cost!)
+  const shadowMapSize = 1024;
+  const shadowHalfExtent = 64;
   const sunLight = new THREE.DirectionalLight(0xffb57a, 2.2);
   sunLight.position.set(160, 82, -190);
   sunLight.castShadow = !isSoftwareGl;
-  sunLight.shadow.mapSize.set(2048, 2048);
+  sunLight.shadow.mapSize.set(shadowMapSize, shadowMapSize);
   sunLight.shadow.camera.near = 10;
-  sunLight.shadow.camera.far = 480;
-  const d = 140;
-  sunLight.shadow.camera.left = -d;
-  sunLight.shadow.camera.right = d;
-  sunLight.shadow.camera.top = d;
-  sunLight.shadow.camera.bottom = -d;
-  sunLight.shadow.bias = -0.0005;
-  sunLight.shadow.normalBias = 0.04;
+  sunLight.shadow.camera.far = 290;
+  sunLight.shadow.camera.left = -shadowHalfExtent;
+  sunLight.shadow.camera.right = shadowHalfExtent;
+  sunLight.shadow.camera.top = shadowHalfExtent;
+  sunLight.shadow.camera.bottom = -shadowHalfExtent;
+  sunLight.shadow.bias = -0.00045;
+  sunLight.shadow.normalBias = 0.035;
   group.add(sunLight);
   group.add(sunLight.target);
 
@@ -1256,10 +1262,13 @@ export function buildCircuitEnvironment(
     hemiLight,
     rimLight,
     showroomFillLight,
+    shadowHalfExtent,
+    shadowMapSize,
     applyTheme,
     setCountdownLights,
     setShowroomMode,
-    update: (dt: number, timeSec: number, excitement = 0.35) => glbAssets.update(dt, timeSec, excitement),
+    update: (dt: number, timeSec: number, excitement = 0.35, camera?: THREE.Camera) =>
+      glbAssets.update(dt, timeSec, excitement, camera),
     dispose: () => {
       group.remove(glbAssets.group);
       glbAssets.dispose();

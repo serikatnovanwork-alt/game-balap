@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
 import type { ProceduralTextures } from './textures';
 
 export type CarModelKey =
@@ -203,8 +204,8 @@ export interface LoadedGlbCarInstance {
   steeringWheel: THREE.Object3D | null;
   steeringWheelBaseQuat: THREE.Quaternion | null;
   steeringSpinAxis: 'z' | 'y';
-  paintMaterials: THREE.MeshPhysicalMaterial[];
-  accentMaterials: THREE.MeshPhysicalMaterial[];
+  paintMaterials: THREE.MeshStandardMaterial[];
+  accentMaterials: THREE.MeshStandardMaterial[];
   brakeLightMaterials: THREE.MeshStandardMaterial[];
   headlightMaterials: THREE.MeshStandardMaterial[];
   exhaustOffsets: [THREE.Vector3, THREE.Vector3];
@@ -215,6 +216,26 @@ export interface LoadedGlbCarInstance {
 
 let sharedLoader: GLTFLoader | null = null;
 const templatePromises = new Map<CarModelKey, Promise<THREE.Group>>();
+let sharedCarShadowHullGeo: THREE.BufferGeometry | null = null;
+
+/**
+ * Shared 24-triangle unit Shadow Proxy Hull (sculpted lower chassis + cabin greenhouse).
+ * Casts an accurate crisp car shadow into the directional shadow map at 0.01% of the
+ * vertex cost of rendering a 110k–358k-triangle GLB car mesh into the shadow pass!
+ */
+function getSharedCarShadowHullGeo(): THREE.BufferGeometry {
+  if (sharedCarShadowHullGeo) return sharedCarShadowHullGeo;
+  const lower = new THREE.BoxGeometry(0.92, 0.44, 0.96).toNonIndexed();
+  lower.translate(0, 0.34, 0);
+  const cabin = new THREE.BoxGeometry(0.76, 0.42, 0.52).toNonIndexed();
+  cabin.translate(0, 0.72, 0.04);
+  sharedCarShadowHullGeo = BufferGeometryUtils.mergeGeometries([lower, cabin], false)!;
+  lower.dispose();
+  cabin.dispose();
+  return sharedCarShadowHullGeo;
+}
+
+const RIVAL_INTERIOR_MAT_REGEX = /^(seat|carpet|headliner|interior|screens?|dash|pedal|steering|belt|trim_int|floor_mat)/i;
 
 function getCarLoader(): GLTFLoader {
   if (!sharedLoader) {
@@ -366,8 +387,8 @@ export async function instantiateGlbCar(params: {
   const template = await loadCarTemplate(params.modelKey);
   const cloned = template.clone(true);
 
-  const paintMaterials: THREE.MeshPhysicalMaterial[] = [];
-  const accentMaterials: THREE.MeshPhysicalMaterial[] = [];
+  const paintMaterials: THREE.MeshStandardMaterial[] = [];
+  const accentMaterials: THREE.MeshStandardMaterial[] = [];
   const brakeLightMaterials: THREE.MeshStandardMaterial[] = [];
   const headlightMaterials: THREE.MeshStandardMaterial[] = [];
   const clonedMatCache = new Map<THREE.Material, THREE.Material>();
@@ -376,7 +397,7 @@ export async function instantiateGlbCar(params: {
   const accentColor = new THREE.Color(params.accent);
   const paintProps = getPaintMaterialParams(params.finish ?? 'metallic');
   const rimStyle = getRimFinishStyle(params.rimFinish ?? 'silver');
-  const aniso = Math.min(params.maxAnisotropy ?? 4, 8);
+  const aniso = Math.min(params.maxAnisotropy ?? 4, 4);
   const tex = params.textures;
 
   const convertMaterial = (orig: THREE.Material): THREE.Material => {
@@ -388,32 +409,48 @@ export async function instantiateGlbCar(params: {
     let next: THREE.Material;
 
     if (lower === spec.primaryPaintMat) {
-      const phys = new THREE.MeshPhysicalMaterial({
-        color: primaryColor.clone(),
-        metalness: paintProps.metalness,
-        roughness: paintProps.roughness,
-        clearcoat: paintProps.clearcoat,
-        clearcoatRoughness: paintProps.clearcoatRoughness,
-        iridescence: paintProps.iridescence,
-        iridescenceIOR: 1.35,
-        ior: paintProps.ior,
-        envMapIntensity: 1.25,
-        name: matName,
-      });
-      paintMaterials.push(phys);
-      next = phys;
+      const paintMat = params.isPlayer
+        ? new THREE.MeshPhysicalMaterial({
+            color: primaryColor.clone(),
+            metalness: paintProps.metalness,
+            roughness: paintProps.roughness,
+            clearcoat: paintProps.clearcoat,
+            clearcoatRoughness: paintProps.clearcoatRoughness,
+            iridescence: paintProps.iridescence,
+            iridescenceIOR: 1.35,
+            ior: paintProps.ior,
+            envMapIntensity: 1.25,
+            name: matName,
+          })
+        : new THREE.MeshStandardMaterial({
+            color: primaryColor.clone(),
+            metalness: Math.min(0.75, paintProps.metalness + 0.08),
+            roughness: Math.max(0.14, paintProps.roughness),
+            envMapIntensity: 1.2,
+            name: matName,
+          });
+      paintMaterials.push(paintMat);
+      next = paintMat;
     } else if (spec.accentPaintMat && lower === spec.accentPaintMat) {
-      const phys = new THREE.MeshPhysicalMaterial({
-        color: accentColor.clone(),
-        metalness: 0.56,
-        roughness: 0.22,
-        clearcoat: 0.95,
-        clearcoatRoughness: 0.07,
-        envMapIntensity: 1.15,
-        name: matName,
-      });
-      accentMaterials.push(phys);
-      next = phys;
+      const accMat = params.isPlayer
+        ? new THREE.MeshPhysicalMaterial({
+            color: accentColor.clone(),
+            metalness: 0.56,
+            roughness: 0.22,
+            clearcoat: 0.95,
+            clearcoatRoughness: 0.07,
+            envMapIntensity: 1.15,
+            name: matName,
+          })
+        : new THREE.MeshStandardMaterial({
+            color: accentColor.clone(),
+            metalness: 0.6,
+            roughness: 0.2,
+            envMapIntensity: 1.1,
+            name: matName,
+          });
+      accentMaterials.push(accMat);
+      next = accMat;
     } else if (isBrakeLightMaterial(lower)) {
       const std = new THREE.MeshStandardMaterial({
         color: new THREE.Color(lower === 'lens_smoke' ? 0x2d090b : 0x5c0a0a),
@@ -450,50 +487,57 @@ export async function instantiateGlbCar(params: {
       });
     } else if (lower === 'lens') {
       // Crystal-clear outer headlight cover glass
-      next = new THREE.MeshPhysicalMaterial({
+      next = new THREE.MeshStandardMaterial({
         color: new THREE.Color(0xeef6ff),
-        metalness: 0.08,
-        roughness: 0.04,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.02,
+        metalness: 0.14,
+        roughness: 0.06,
         transparent: true,
-        opacity: 0.3,
+        opacity: 0.28,
         depthWrite: false,
-        envMapIntensity: 1.4,
+        envMapIntensity: 1.35,
         name: matName,
       });
     } else if (isGlassMaterial(lower)) {
       const isDarkTint = lower === 'glass_dark';
-      next = new THREE.MeshPhysicalMaterial({
-        color: new THREE.Color(isDarkTint ? 0x060b14 : 0x0d1726),
-        metalness: 0.18,
-        roughness: 0.05,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.03,
-        transparent: true,
-        opacity: isDarkTint ? 0.72 : 0.56,
-        envMapIntensity: 1.45,
-        depthWrite: false,
-        name: matName,
-      });
+      next = params.isPlayer
+        ? new THREE.MeshPhysicalMaterial({
+            color: new THREE.Color(isDarkTint ? 0x060b14 : 0x0d1726),
+            metalness: 0.18,
+            roughness: 0.07,
+            clearcoat: 1.0,
+            clearcoatRoughness: 0.05,
+            transparent: true,
+            opacity: isDarkTint ? 0.72 : 0.56,
+            envMapIntensity: 1.45,
+            depthWrite: false,
+            name: matName,
+          })
+        : new THREE.MeshStandardMaterial({
+            color: new THREE.Color(isDarkTint ? 0x060b14 : 0x0d1726),
+            metalness: 0.28,
+            roughness: 0.08,
+            transparent: true,
+            opacity: isDarkTint ? 0.78 : 0.64,
+            envMapIntensity: 1.35,
+            depthWrite: false,
+            name: matName,
+          });
     } else if (lower === 'mirror') {
       next = new THREE.MeshStandardMaterial({
         color: new THREE.Color(0xe2e8f0),
-        metalness: 0.98,
-        roughness: 0.04,
+        metalness: 0.96,
+        roughness: 0.07,
         envMapIntensity: 1.55,
         name: matName,
       });
     } else if (isCarbonMaterial(lower)) {
-      next = new THREE.MeshPhysicalMaterial({
+      next = new THREE.MeshStandardMaterial({
         map: tex?.carbonMap ?? null,
-        bumpMap: tex?.carbonBump ?? null,
+        bumpMap: params.isPlayer ? (tex?.carbonBump ?? null) : null,
         bumpScale: 0.02,
         color: new THREE.Color(tex?.carbonMap ? 0xd8dee6 : 0x1b2028),
-        metalness: 0.38,
-        roughness: 0.28,
-        clearcoat: 0.78,
-        clearcoatRoughness: 0.14,
+        metalness: 0.42,
+        roughness: 0.24,
         envMapIntensity: 1.05,
         name: matName,
       });
@@ -516,22 +560,19 @@ export async function instantiateGlbCar(params: {
         name: matName,
       });
     } else if (isRimMaterial(lower)) {
-      next = new THREE.MeshPhysicalMaterial({
+      next = new THREE.MeshStandardMaterial({
         color: new THREE.Color(rimStyle.hex),
         metalness: rimStyle.metalness,
         roughness: rimStyle.roughness,
-        clearcoat: 0.65,
-        clearcoatRoughness: 0.12,
         envMapIntensity: 1.32,
         name: matName,
       });
     } else if (isBrakeDiscMaterial(lower)) {
       const isCeramic = lower === 'carbon_disc';
-      next = new THREE.MeshPhysicalMaterial({
+      next = new THREE.MeshStandardMaterial({
         color: new THREE.Color(isCeramic ? 0x3b4048 : 0x9aa3b0),
-        metalness: isCeramic ? 0.55 : 0.92,
-        roughness: isCeramic ? 0.42 : 0.26,
-        anisotropy: 0.65,
+        metalness: isCeramic ? 0.55 : 0.9,
+        roughness: isCeramic ? 0.42 : 0.28,
         envMapIntensity: 1.15,
         name: matName,
       });
@@ -548,12 +589,10 @@ export async function instantiateGlbCar(params: {
                 : lower.includes('grey')
                   ? 0x64748b
                   : 0xdc2626;
-      next = new THREE.MeshPhysicalMaterial({
+      next = new THREE.MeshStandardMaterial({
         color: new THREE.Color(calColor),
-        metalness: 0.36,
-        roughness: 0.24,
-        clearcoat: 0.92,
-        clearcoatRoughness: 0.08,
+        metalness: 0.38,
+        roughness: 0.22,
         envMapIntensity: 1.0,
         name: matName,
       });
@@ -640,6 +679,7 @@ export async function instantiateGlbCar(params: {
     } else {
       const dup = orig.clone();
       if (dup instanceof THREE.MeshStandardMaterial || dup instanceof THREE.MeshPhysicalMaterial) {
+        dup.roughness = Math.max(dup.roughness, 0.08);
         dup.envMapIntensity = Math.min(dup.envMapIntensity || 1.0, 1.05);
         if (dup.emissiveIntensity > 0.4) {
           dup.emissiveIntensity = 0.4;
@@ -663,8 +703,19 @@ export async function instantiateGlbCar(params: {
 
   cloned.traverse((obj) => {
     if (obj instanceof THREE.Mesh) {
-      obj.castShadow = true;
+      // High-poly GLB sub-meshes never cast into the shadow map directly — a 24-tri Shadow Proxy Hull casts crisp shadows instead!
+      obj.castShadow = false;
       obj.receiveShadow = true;
+
+      // On AI rival cars, hide unseen cabin-interior meshes (seats, carpets, screens) to save draw calls & vertex work
+      if (!params.isPlayer) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        if (mats.length > 0 && mats.every((m) => RIVAL_INTERIOR_MAT_REGEX.test(m?.name || ''))) {
+          obj.visible = false;
+          return;
+        }
+      }
+
       if (Array.isArray(obj.material)) {
         obj.material = obj.material.map(convertMaterial);
       } else if (obj.material) {
@@ -756,6 +807,23 @@ export async function instantiateGlbCar(params: {
 
   const footprintWidth = fullBox.isEmpty() ? 2.1 : Math.max(1.8, fullBox.max.x - fullBox.min.x);
   const footprintLength = fullBox.isEmpty() ? 4.6 : Math.max(4.0, fullBox.max.z - fullBox.min.z);
+  const bodyHeight = fullBox.isEmpty() ? 1.25 : Math.max(0.95, Math.min(1.85, fullBox.max.y - fullBox.min.y));
+
+  // Mount invisible 24-triangle Shadow Proxy Hull directly on bodyRoot (world-scaled, casts crisp real-time shadow!)
+  const shadowProxyMat = new THREE.MeshBasicMaterial({
+    colorWrite: false,
+    depthWrite: false,
+  });
+  const shadowProxy = new THREE.Mesh(getSharedCarShadowHullGeo(), shadowProxyMat);
+  shadowProxy.name = 'CarShadowProxyHull';
+  shadowProxy.castShadow = true;
+  shadowProxy.receiveShadow = false;
+  shadowProxy.renderOrder = -10;
+  // Counteract bodyRoot.scale so proxy matches exact world footprint dimensions
+  const invScale = 1 / Math.max(0.01, spec.scale);
+  shadowProxy.scale.set(footprintWidth * invScale, bodyHeight * invScale, footprintLength * invScale);
+  shadowProxy.position.set(0, -groundLiftY * invScale + 0.04 * invScale, 0);
+  bodyRoot.add(shadowProxy);
 
   const steeringWheelBaseQuat = steeringWheel ? steeringWheel.quaternion.clone() : null;
   const steeringSpinAxis: 'z' | 'y' = params.modelKey === 'ferrari-458' ? 'y' : 'z';

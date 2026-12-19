@@ -1011,6 +1011,26 @@ export function createSportsCar(params: {
   const steerAxisZ = new THREE.Vector3(0, 0, 1);
   const steerAxisY = new THREE.Vector3(0, 1, 0);
 
+  const disposeClonedGlbMaterials = (inst: LoadedGlbCarInstance) => {
+    const mats = new Set<THREE.Material>();
+    const collectMats = (node: THREE.Object3D) => {
+      node.traverse((obj) => {
+        if (obj instanceof THREE.Mesh && obj.material) {
+          if (Array.isArray(obj.material)) {
+            for (const m of obj.material) mats.add(m);
+          } else {
+            mats.add(obj.material);
+          }
+        }
+      });
+    };
+    collectMats(inst.bodyRoot);
+    collectMats(inst.wheelsRoot);
+    for (const m of mats) {
+      m.dispose();
+    }
+  };
+
   if (params.modelKey) {
     void instantiateGlbCar({
       modelKey: params.modelKey,
@@ -1023,7 +1043,10 @@ export function createSportsCar(params: {
       textures,
     })
       .then((instance) => {
-        if (disposed) return;
+        if (disposed) {
+          disposeClonedGlbMaterials(instance);
+          return;
+        }
         glbInstance = instance;
 
         for (const n of proceduralBodyNodes) n.visible = false;
@@ -1083,7 +1106,33 @@ export function createSportsCar(params: {
     rearWheelOffsets,
     exhaustOffsets,
     dispose() {
+      if (disposed) return;
       disposed = true;
+
+      // Detach GLB subtrees first so we never dispose shared cached GLB BufferGeometries
+      if (glbInstance) {
+        bodyGroup.remove(glbInstance.bodyRoot);
+        root.remove(glbInstance.wheelsRoot);
+        disposeClonedGlbMaterials(glbInstance);
+        glbInstance = null;
+      }
+
+      const geos = new Set<THREE.BufferGeometry>();
+      const mats = new Set<THREE.Material>();
+      root.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          if (obj.geometry) geos.add(obj.geometry);
+          if (obj.material) {
+            if (Array.isArray(obj.material)) {
+              for (const m of obj.material) mats.add(m);
+            } else {
+              mats.add(obj.material);
+            }
+          }
+        }
+      });
+      for (const g of geos) g.dispose();
+      for (const m of mats) m.dispose();
     },
     setColor(hex: string, accentHex?: string) {
       currentHex = hex;

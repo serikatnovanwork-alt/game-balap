@@ -1,13 +1,10 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { RacingAudio } from './audio';
 import { getLuxuryCarById, LUXURY_CARS } from './carCatalog';
 import { createSportsCar, type CarRig } from './carModel';
 import { buildCircuitEnvironment, type CircuitEnvironment } from './circuitScene';
-import { createCockpitRig, type CockpitRig } from './cockpitView';
+import { CockpitHeadSpring, createHeadPhysicsOutput, type HeadPhysicsOutput } from './cockpitPhysics';
+import { createCockpitRig, type CockpitRig, type MirrorRivalBlip } from './cockpitView';
 import { RaceEffectsPool } from './particles';
 import {
   computeAiInput,
@@ -21,7 +18,17 @@ import {
   stepCarPhysics,
   type CarState,
 } from './physics';
-import { buildProceduralEnvMap, createProceduralTextures, type ProceduralTextures } from './textures';
+import {
+  computeTexelSnappedShadowCoords,
+  DynamicResolutionController,
+  type SnappedShadowCoords,
+} from './renderOptimizer';
+import {
+  buildProceduralEnvMap,
+  createProceduralTextures,
+  type EnvMapHandle,
+  type ProceduralTextures,
+} from './textures';
 import { buildTrackData } from './trackMath';
 import {
   AI_ROSTER,
@@ -54,8 +61,11 @@ export class RacingEngine {
   private isSoftwareGl: boolean;
 
   private renderer: THREE.WebGLRenderer;
-  private composer: EffectComposer | null = null;
-  private bloomPass: UnrealBloomPass | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+  private drs: DynamicResolutionController;
+  private lastViewportW = 0;
+  private lastViewportH = 0;
+  private lastDpr = 1;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private textures: ProceduralTextures;
@@ -63,7 +73,8 @@ export class RacingEngine {
   private cockpit: CockpitRig;
   private effects: RaceEffectsPool;
   private audio: RacingAudio;
-  private currentEnvMap: THREE.Texture | null = null;
+  private currentEnvMap: EnvMapHandle | null = null;
+  private appliedEnvTheme: RaceConfig['theme'] | null = null;
 
   private onTrackChange?: (track: TrackData) => void;
   public track: TrackData;
@@ -99,10 +110,16 @@ export class RacingEngine {
   private backfireAudioCooldown = 0;
   private crowdSurge = 0;
 
-  // Spring camera state
+  // Spring camera & vestibular G-force cockpit head state
   private camPos = new THREE.Vector3(0, 5, 10);
   private camLook = new THREE.Vector3(0, 1, 0);
   private camFov = 60;
+  private headSpring = new CockpitHeadSpring();
+  private headOut: HeadPhysicsOutput = createHeadPhysicsOutput();
+  private playerPrevGear = 1;
+  private playerDidShift = false;
+  private playerShiftDir: 1 | -1 | 0 = 0;
+  private playerTravelDist = 0;
 
   // Scratch vectors (zero GC in loop)
   private _vDesiredPos = new THREE.Vector3();
@@ -110,6 +127,16 @@ export class RacingEngine {
   private _vWorldWheel = new THREE.Vector3();
   private _vRight = new THREE.Vector3();
   private _vFwd = new THREE.Vector3();
+  private _mirrorRival0: MirrorRivalBlip = { lateralX: 0, distBehind: 60, active: 0 };
+  private _mirrorRival1: MirrorRivalBlip = { lateralX: 0, distBehind: 60, active: 0 };
+  private _snappedShadow: SnappedShadowCoords = {
+    targetX: 0,
+    targetY: 0,
+    targetZ: 0,
+    lightX: 0,
+    lightY: 0,
+    lightZ: 0,
+  };
 
   private input: InputState = {
     throttle: false,
@@ -136,32 +163,42 @@ export class RacingEngine {
     this.onTrackChange = onTrackChange;
     this.isSoftwareGl = detectSoftwareGl();
 
-    // High-fidelity WebGLRenderer configuration (ACESFilmic + sRGB + PCFSoftShadowMap 2048)
+    // Adaptive Dynamic Resolution Scaling (EWMA + PID): caps desktop DPR intelligently & scales smoothly under GPU load
+    const nativeDpr = window.devicePixelRatio || 1;
+    this.drs = new DynamicResolutionController({
+      targetFps: 60,
+      minScale: 0.65,
+      maxScale: this.isSoftwareGl ? 1.0 : Math.min(nativeDpr, 1.35),
+      initialScale: this.isSoftwareGl ? 1.0 : Math.min(nativeDpr, 1.15),
+      cooldownMs: 900,
+    });
+
+    // Direct hardware MSAA WebGLRenderer with fast swap-chain presentation (preserveDrawingBuffer: false)
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
+      alpha: false,
       powerPreference: 'high-performance',
       preserveDrawingBuffer: false,
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.18;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.setClearColor(0x0b0d12, 1);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-    const w = container.clientWidth || window.innerWidth;
-    const h = container.clientHeight || window.innerHeight;
-    this.renderer.setSize(w, h);
-
     const canvas = this.renderer.domElement;
     canvas.style.display = 'block';
+    canvas.style.position = 'absolute';
+    canvas.style.inset = '0';
     canvas.style.width = '100%';
     canvas.style.height = '100%';
     canvas.setAttribute('data-testid', 'race-canvas');
     container.appendChild(canvas);
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(60, Math.max(0.1, w / Math.max(1, h)), 0.1, 1450);
+    this.camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.22, 1250);
+    this.syncViewportSize(true);
 
     // Track, PBR procedural textures, circuit architecture, cockpit interior, pooled effects, audio
     this.track = buildTrackData(this.config.circuitId);
@@ -175,29 +212,26 @@ export class RacingEngine {
       maxAniso,
       this.config.circuitId,
     );
-    this.cockpit = createCockpitRig();
+    this.cockpit = createCockpitRig(getLuxuryCarById(this.config.playerCarId));
     this.scene.add(this.cockpit.root);
     this.effects = new RaceEffectsPool(this.scene, this.textures.softParticle);
     this.audio = new RacingAudio();
 
-    // Post-processing Bloom pipeline (selective high-threshold, glare-free!)
-    if (!this.isSoftwareGl) {
-      this.composer = new EffectComposer(this.renderer);
-      this.composer.addPass(new RenderPass(this.scene, this.camera));
-      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.28, 0.35, 0.92);
-      this.composer.addPass(this.bloomPass);
-      this.composer.addPass(new OutputPass());
-    }
-
     this.spawnRacers();
-    this.applyThemeWithEnv();
+    this.applyThemeWithEnv(true);
     this.updateCameraInstantForTitle();
 
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
 
-    // Bind listeners
+    // Bind listeners (including ResizeObserver so iframe/fullscreen transitions never clip the canvas)
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => {
+        this.syncViewportSize(false);
+      });
+      this.resizeObserver.observe(container);
+    }
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('keydown', this.handleKeyDown, { passive: false });
     window.addEventListener('keyup', this.handleKeyUp);
@@ -213,31 +247,27 @@ export class RacingEngine {
     this.scheduleNextFrame();
   }
 
-  private applyThemeWithEnv(): void {
+  private applyThemeWithEnv(forceRebuildEnv = false): void {
     const skyTex = this.circuit.applyTheme(this.config.theme, this.scene);
-    const nextEnv = buildProceduralEnvMap(this.renderer, this.config.theme, skyTex);
-    if (this.currentEnvMap) {
-      this.currentEnvMap.dispose();
+    if (forceRebuildEnv || !this.currentEnvMap || this.appliedEnvTheme !== this.config.theme) {
+      const nextEnv = buildProceduralEnvMap(this.renderer, this.config.theme, skyTex);
+      if (this.currentEnvMap) {
+        this.currentEnvMap.dispose();
+      }
+      this.currentEnvMap = nextEnv;
+      this.appliedEnvTheme = this.config.theme;
+      this.scene.environment = nextEnv.texture;
     }
-    this.currentEnvMap = nextEnv;
-    this.scene.environment = nextEnv;
 
-    if (this.bloomPass) {
-      this.bloomPass.threshold = 0.92;
-      this.bloomPass.radius = 0.35;
-      this.bloomPass.strength = this.config.theme === 'night' ? 0.42 : 0.28;
-    }
     this.renderer.toneMappingExposure =
-      this.config.theme === 'night' ? 1.1 : this.config.theme === 'sunset' ? 1.08 : 1.06;
+      this.config.theme === 'night' ? 1.12 : this.config.theme === 'sunset' ? 1.08 : 1.06;
+    this.cockpit.setTheme(this.config.theme);
     this.circuit.setShowroomMode(this.phase === 'title');
   }
 
   private renderScene(): void {
-    if (this.composer) {
-      this.composer.render();
-    } else {
-      this.renderer.render(this.scene, this.camera);
-    }
+    this.syncViewportSize(false);
+    this.renderer.render(this.scene, this.camera);
   }
 
   private resolvePlayerColors(): { hex: string; accentHex: string } {
@@ -263,7 +293,9 @@ export class RacingEngine {
     const playerSpec = getLuxuryCarById(this.config.playerCarId);
     this.audio.setCarProfile(playerSpec.engineSound);
     const playerColors = this.resolvePlayerColors();
-    this.cockpit.setCarStyle(playerColors.hex, playerColors.accentHex, `${playerSpec.brand} ${playerSpec.name}`);
+    this.cockpit.setCarSpec(playerSpec, playerColors.hex, playerColors.accentHex);
+    this.cockpit.setTheme(this.config.theme);
+    this.headSpring.reset();
     const grid = spawnGridPositions(this.track, 6);
     const maxAnisotropy = this.renderer.capabilities.getMaxAnisotropy();
 
@@ -333,6 +365,40 @@ export class RacingEngine {
     });
   }
 
+  private resetRacersToGrid(): void {
+    if (this.rigs.length !== 6 || this.cars.length !== 6) {
+      this.spawnRacers();
+      return;
+    }
+    const grid = spawnGridPositions(this.track, 6);
+    for (let i = 0; i < this.cars.length; i++) {
+      const prev = this.cars[i];
+      const slot = grid[i];
+      const fresh = createCarState({
+        id: prev.id,
+        name: prev.name,
+        color: prev.color,
+        accent: prev.accent,
+        isPlayer: prev.isPlayer,
+        aiSkill: prev.aiSkill,
+        topSpeedMult: prev.topSpeedMult,
+        accelMult: prev.accelMult,
+        handlingMult: prev.handlingMult,
+        nitroMult: prev.nitroMult,
+        x: slot.x,
+        z: slot.z,
+        yaw: slot.yaw,
+        laneOffset: slot.laneOffset,
+        sampleIndex: slot.sampleIndex,
+      });
+      this.cars[i] = fresh;
+      const rig = this.rigs[i];
+      rig.root.visible = true;
+      rig.root.position.set(fresh.x, 0, fresh.z);
+      rig.root.rotation.y = fresh.yaw;
+    }
+  }
+
   private rebuildCircuit(): void {
     this.scene.remove(this.circuit.group);
     this.circuit.dispose();
@@ -349,7 +415,7 @@ export class RacingEngine {
     );
     this.effects.clearAll();
     this.spawnRacers();
-    this.applyThemeWithEnv();
+    this.applyThemeWithEnv(true);
     this.updateCameraInstantForTitle();
     this.onTrackChange?.(this.track);
   }
@@ -363,16 +429,13 @@ export class RacingEngine {
 
     if (partial.circuitId && partial.circuitId !== prevCircuit) {
       this.rebuildCircuit();
-    } else if (partial.playerCarId && partial.playerCarId !== prevCar) {
-      this.spawnRacers();
-      if (this.phase === 'title') {
-        this.updateCameraInstantForTitle();
-      }
     } else {
-      if (partial.theme && partial.theme !== prevTheme) {
-        this.applyThemeWithEnv();
-      }
-      if (partial.playerColorId && partial.playerColorId !== prevColor) {
+      if (partial.playerCarId && partial.playerCarId !== prevCar) {
+        this.spawnRacers();
+        if (this.phase === 'title') {
+          this.updateCameraInstantForTitle();
+        }
+      } else if (partial.playerColorId && partial.playerColorId !== prevColor) {
         const colors = this.resolvePlayerColors();
         const spec = getLuxuryCarById(this.config.playerCarId);
         const playerIdx = this.cars.findIndex((c) => c.isPlayer);
@@ -381,12 +444,13 @@ export class RacingEngine {
           this.cars[playerIdx].accent = colors.accentHex;
           this.rigs[playerIdx].setColor(colors.hex, colors.accentHex);
         }
-        this.cockpit.setCarStyle(colors.hex, colors.accentHex, `${spec.brand} ${spec.name}`);
+        this.cockpit.setCarSpec(spec, colors.hex, colors.accentHex);
+        this.cockpit.setTheme(this.config.theme);
       }
-    }
 
-    if (partial.theme && partial.theme !== prevTheme && (partial.circuitId === prevCircuit || !partial.circuitId)) {
-      this.applyThemeWithEnv();
+      if (partial.theme && partial.theme !== prevTheme) {
+        this.applyThemeWithEnv(false);
+      }
     }
     this.pushHudSnapshot();
   }
@@ -412,8 +476,15 @@ export class RacingEngine {
     const order: CameraMode[] = ['chase_close', 'cockpit', 'chase_far', 'hood'];
     const idx = order.indexOf(this.cameraMode);
     this.cameraMode = order[(idx + 1) % order.length];
+    this.headSpring.reset();
     this.pushHudSnapshot();
     return this.cameraMode;
+  }
+
+  public setCameraMode(mode: CameraMode): void {
+    this.cameraMode = mode;
+    this.headSpring.reset();
+    this.pushHudSnapshot();
   }
 
   public startRace(skipCountdown = false): void {
@@ -422,8 +493,8 @@ export class RacingEngine {
       this.audio.unlock();
     }
     this.effects.clearAll();
-    this.spawnRacers();
-    this.applyThemeWithEnv();
+    this.resetRacersToGrid();
+    this.applyThemeWithEnv(false);
     this.raceTimeMs = 0;
     this.bannerText = null;
     this.bannerKind = null;
@@ -431,6 +502,11 @@ export class RacingEngine {
     this.shakeTrauma = 0;
     this.hitstopTimer = 0;
     this.crowdSurge = skipCountdown ? 0.9 : 0.45;
+    this.headSpring.reset();
+    this.playerPrevGear = 1;
+    this.playerDidShift = false;
+    this.playerShiftDir = 0;
+    this.playerTravelDist = 0;
 
     if (skipCountdown) {
       this.phase = 'playing';
@@ -473,12 +549,13 @@ export class RacingEngine {
   public goToTitle(): void {
     this.phase = 'title';
     this.cockpit.root.visible = false;
+    this.camera.up.set(0, 1, 0);
     this.countdownStep = 0;
     this.circuit.setCountdownLights(0);
     document.body.dataset.state = 'title';
     this.clearInputs();
     this.effects.clearAll();
-    this.spawnRacers();
+    this.resetRacersToGrid();
     this.circuit.setShowroomMode(true);
     this.bannerText = null;
     this.bannerTimer = 0;
@@ -641,18 +718,34 @@ export class RacingEngine {
     }
   };
 
-  private handleResize = (): void => {
-    const w = this.container.clientWidth || window.innerWidth;
-    const h = this.container.clientHeight || window.innerHeight;
+  private syncViewportSize(force: boolean): void {
+    const rect = this.container.getBoundingClientRect();
+    const w = Math.max(1, Math.round(rect.width || this.container.clientWidth || window.innerWidth));
+    const h = Math.max(1, Math.round(rect.height || this.container.clientHeight || window.innerHeight));
+    const dpr = this.isSoftwareGl ? 1 : this.drs.getScale();
+
+    if (!force && w === this.lastViewportW && h === this.lastViewportH && dpr === this.lastDpr) {
+      return;
+    }
+
+    this.lastViewportW = w;
+    this.lastViewportH = h;
+    this.lastDpr = dpr;
+
+    this.renderer.setPixelRatio(dpr);
+    // updateStyle = false keeps CSS width/height locked to 100% so container/fullscreen changes never clip!
+    this.renderer.setSize(w, h, false);
     this.camera.aspect = Math.max(0.1, w / Math.max(1, h));
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(w, h);
-    if (this.composer) {
-      this.composer.setSize(w, h);
+
+    // Mutating canvas.width/height immediately clears the WebGL drawing buffer; repaint synchronously so no black flash appears!
+    if (!force && this.rigs.length > 0 && !this.disposed) {
+      this.renderer.render(this.scene, this.camera);
     }
-    if (this.bloomPass) {
-      this.bloomPass.resolution.set(w, h);
-    }
+  }
+
+  private handleResize = (): void => {
+    this.syncViewportSize(false);
   };
 
   private handleContextLost = (e: Event): void => {
@@ -662,6 +755,9 @@ export class RacingEngine {
   };
 
   private handleContextRestored = (): void => {
+    this.appliedEnvTheme = null;
+    this.syncViewportSize(true);
+    this.applyThemeWithEnv(true);
     this.lastTime = performance.now();
     this.scheduleNextFrame();
   };
@@ -743,11 +839,29 @@ export class RacingEngine {
         this.camera.fov = 45;
         this.camera.updateProjectionMatrix();
 
-        this.circuit.sunLight.target.position.set(player.x, 0, player.z);
+        const sunOffX = this.config.theme === 'day' ? 50 : 95;
+        const sunOffY = this.config.theme === 'day' ? 110 : 48;
+        const sunOffZ = -90;
+        computeTexelSnappedShadowCoords(
+          player.x,
+          0,
+          player.z,
+          sunOffX,
+          sunOffY,
+          sunOffZ,
+          this.circuit.shadowHalfExtent,
+          this.circuit.shadowMapSize,
+          this._snappedShadow,
+        );
+        this.circuit.sunLight.target.position.set(
+          this._snappedShadow.targetX,
+          this._snappedShadow.targetY,
+          this._snappedShadow.targetZ,
+        );
         this.circuit.sunLight.position.set(
-          player.x + (this.config.theme === 'day' ? 50 : 95),
-          this.config.theme === 'day' ? 110 : 48,
-          player.z - 90,
+          this._snappedShadow.lightX,
+          this._snappedShadow.lightY,
+          this._snappedShadow.lightZ,
         );
         // Showroom soft fill light follows camera side gently during Title orbit
         this.circuit.showroomFillLight.position.set(cx + 2.5, cy + 4.2, cz + 2.5);
@@ -821,16 +935,20 @@ export class RacingEngine {
           const res = stepCarPhysics(car, inp, this.track, dt, this.raceTimeMs, this.config.totalLaps, allowMove);
 
           if (car.isPlayer) {
+            this.playerTravelDist += Math.abs(car.speed) * dt;
             if (this.backfireAudioCooldown > 0) {
               this.backfireAudioCooldown -= dt;
             }
             const soundProfile = this.audio.getProfile();
             if (res.didShift && allowMove) {
+              this.playerDidShift = true;
+              this.playerShiftDir = car.gear >= this.playerPrevGear ? 1 : -1;
               this.audio.playGearShift();
               if (car.speed > 18 && soundProfile.backfireIntensity > 0.25) {
                 car.backfireTimer = Math.max(car.backfireTimer, 0.12);
               }
             }
+            this.playerPrevGear = car.gear;
             if (
               allowMove &&
               this.playerPrevThrottle &&
@@ -890,7 +1008,7 @@ export class RacingEngine {
           }
         }
 
-        const carHits = resolveCarCollisions(this.cars);
+        const carHits = resolveCarCollisions(this.cars, this.track);
         for (const hit of carHits) {
           this.effects.spawnSparks(hit.x, hit.z, 12);
           if (hit.isPlayerInvolved) {
@@ -978,15 +1096,34 @@ export class RacingEngine {
           crowdLevel: liveCrowdLevel,
         });
 
-        this.circuit.sunLight.target.position.set(player.x, 0, player.z);
+        const sunOffX = this.config.theme === 'day' ? 50 : 95;
+        const sunOffY = this.config.theme === 'day' ? 110 : 48;
+        const sunOffZ = -90;
+        computeTexelSnappedShadowCoords(
+          player.x,
+          0,
+          player.z,
+          sunOffX,
+          sunOffY,
+          sunOffZ,
+          this.circuit.shadowHalfExtent,
+          this.circuit.shadowMapSize,
+          this._snappedShadow,
+        );
+        this.circuit.sunLight.target.position.set(
+          this._snappedShadow.targetX,
+          this._snappedShadow.targetY,
+          this._snappedShadow.targetZ,
+        );
         this.circuit.sunLight.position.set(
-          player.x + (this.config.theme === 'day' ? 50 : 95),
-          this.config.theme === 'day' ? 110 : 48,
-          player.z - 90,
+          this._snappedShadow.lightX,
+          this._snappedShadow.lightY,
+          this._snappedShadow.lightZ,
         );
       }
     } else if (this.phase === 'finished') {
       this.cockpit.root.visible = false;
+      this.camera.up.set(0, 1, 0);
       if (this.rigs[0]) this.rigs[0].root.visible = true;
       this.orbitAngle += dt * 0.35;
       const player = this.cars[0];
@@ -1007,7 +1144,7 @@ export class RacingEngine {
       });
     }
 
-    // Live crowd excitement drives cheering energy, Mexican wave speed, flag waving & camera flashes
+    // Live crowd excitement drives GPU-instanced cheering, Mexican Wave, flags & camera flashes
     const startRef = this.track.samples[0];
     const pCar = this.cars[0];
     const pDist = pCar && startRef ? Math.hypot(pCar.x - startRef.x, pCar.z - startRef.z) : 120;
@@ -1020,11 +1157,20 @@ export class RacingEngine {
             ? 0.68 + (this.countdownStep / 6) * 0.3
             : Math.min(1, Math.max(0.45, this.crowdSurge, 0.42 + Math.max(0, 1 - pDist / 115) * 0.58));
 
-    this.circuit.update(dt, this.timeSec, crowdExcitement);
+    // Feed EWMA+PID Dynamic Resolution Scaling on active GPU frames
+    if (!this.isSoftwareGl && !document.hidden && this.phase !== 'paused') {
+      const drsRes = this.drs.update(rawDt * 1000);
+      if (drsRes.changed) {
+        this.syncViewportSize(false);
+      }
+    }
+
+    this.camera.updateMatrixWorld();
+    this.circuit.update(dt, this.timeSec, crowdExcitement, this.camera);
     this.renderScene();
 
     this.hudAccum += dt;
-    if (this.hudAccum >= 0.07) {
+    if (this.hudAccum >= 0.1) {
       this.hudAccum = 0;
       this.pushHudSnapshot();
     }
@@ -1054,9 +1200,13 @@ export class RacingEngine {
       this.rigs[0].root.visible = !isCockpitActive;
     }
 
-    // Smooth dynamic FOV (wider immersive cockpit FOV vs chase FOV)
-    const baseFov = isCockpitActive ? 74 : 62;
-    const targetFov = lookBack ? 64 : baseFov + speedRatio * (isCockpitActive ? 10 : 13) + (player.nitroActive ? 6 : 0);
+    // Smooth dynamic FOV (derived per car cockpit archetype vs chase camera)
+    const cockpitProfile = this.cockpit.getProfile();
+    const targetFov = lookBack
+      ? 64
+      : isCockpitActive
+        ? this.headOut.fovDeg
+        : 62 + speedRatio * 13 + (player.nitroActive ? 6 : 0);
     const fovAlpha = 1 - Math.exp(-5.5 * dt);
     this.camFov += (targetFov - this.camFov) * fovAlpha;
     if (Math.abs(this.camera.fov - this.camFov) > 0.05) {
@@ -1065,46 +1215,116 @@ export class RacingEngine {
     }
 
     if (isCockpitActive) {
+      const rpmNorm = Math.max(0, Math.min(1, player.rpm / Math.max(1, MAX_RPM)));
+      this.headSpring.step(
+        cockpitProfile,
+        {
+          dt,
+          speedMs: player.speed,
+          maxSpeedMs: MAX_SPEED_MS,
+          lateralSpeed: player.lateralSpeed,
+          steerAngle: player.steerAngle,
+          bodyRoll: player.bodyRoll,
+          bodyPitch: player.bodyPitch,
+          rpmNorm,
+          nitroActive: player.nitroActive,
+          drifting: player.drifting,
+          onKerb: player.surface === 'kerb',
+          didShift: this.playerDidShift,
+          shiftDirection: this.playerShiftDir,
+          timeSec: this.timeSec,
+        },
+        this.headOut,
+      );
+      this.playerDidShift = false;
+      this.playerShiftDir = 0;
+
+      // Find up to 2 closest rival cars behind the player for the zero-pass virtual mirror shader
+      this._mirrorRival0.active = 0;
+      this._mirrorRival0.distBehind = 999;
+      this._mirrorRival1.active = 0;
+      this._mirrorRival1.distBehind = 999;
+      for (let i = 1; i < this.cars.length; i++) {
+        const rival = this.cars[i];
+        const dx = rival.x - player.x;
+        const dz = rival.z - player.z;
+        const behind = -(dx * fx + dz * fz);
+        if (behind > 2.5 && behind < 75) {
+          const lat = dx * rx + dz * rz;
+          if (Math.abs(lat) < 22) {
+            if (behind < this._mirrorRival0.distBehind) {
+              this._mirrorRival1.lateralX = this._mirrorRival0.lateralX;
+              this._mirrorRival1.distBehind = this._mirrorRival0.distBehind;
+              this._mirrorRival1.active = this._mirrorRival0.active;
+              this._mirrorRival0.lateralX = lat;
+              this._mirrorRival0.distBehind = behind;
+              this._mirrorRival0.active = 1;
+            } else if (behind < this._mirrorRival1.distBehind) {
+              this._mirrorRival1.lateralX = lat;
+              this._mirrorRival1.distBehind = behind;
+              this._mirrorRival1.active = 1;
+            }
+          }
+        }
+      }
+
       this.cockpit.update({
         x: player.x,
         z: player.z,
         yaw: player.yaw,
         steerAngle: player.steerAngle,
+        wheelSpin: player.wheelSpin,
+        wheelVibrationRad: this.headOut.wheelVibrationRad,
+        rightPaddlePull: this.headOut.rightPaddlePull,
+        leftPaddlePull: this.headOut.leftPaddlePull,
+        cabinBuzzY: this.headOut.cabinBuzzY,
         bodyRoll: player.bodyRoll,
         bodyPitch: player.bodyPitch,
         speedKmh: Math.abs(player.speed) * 3.6,
+        travelDist: this.playerTravelDist,
         rpm: player.rpm,
         maxRpm: MAX_RPM,
         gear: player.gear < 0 ? 'R' : String(player.gear),
         nitro: player.nitro,
         nitroActive: player.nitroActive,
         timeSec: this.timeSec,
+        rival0: this._mirrorRival0,
+        rival1: this._mirrorRival1,
       });
 
-      // Left-hand-drive driver eye position with subtle cornering G-force lean & accel squat
-      const driverLateral = -0.34 - Math.max(-0.06, Math.min(0.06, player.bodyRoll * 0.42));
-      const driverForward = 0.06 - player.bodyPitch * 0.45;
-      const driverHeight = 1.07 + Math.abs(player.bodyPitch) * 0.04;
-      const apexLookShift = Math.max(-2.6, Math.min(2.6, -player.steerAngle * 5.2));
+      // Second-order spring head position + look-to-apex gaze anticipation + horizon-lock roll
+      const eyeX = this.headOut.eyeOffsetX;
+      const eyeY = this.headOut.eyeOffsetY;
+      const eyeZ = this.headOut.eyeOffsetZ;
+      const lookDist = 26;
+      const apexShiftX = -Math.sin(this.headOut.apexYawRad) * lookDist;
+      const lookY = eyeY - 0.1 + Math.sin(this.headOut.lookPitchRad) * lookDist * 0.42;
 
       this._vDesiredPos.set(
-        player.x + rx * driverLateral + fx * driverForward,
-        driverHeight,
-        player.z + rz * driverLateral + fz * driverForward,
+        player.x + rx * eyeX + fx * eyeZ,
+        eyeY,
+        player.z + rz * eyeX + fz * eyeZ,
       );
       this._vDesiredLook.set(
-        player.x + fx * 26 + rx * (driverLateral + apexLookShift),
-        0.97 + player.bodyPitch * 1.4,
-        player.z + fz * 26 + rz * (driverLateral + apexLookShift),
+        player.x + fx * lookDist + rx * (eyeX + apexShiftX),
+        lookY,
+        player.z + fz * lookDist + rz * (eyeX + apexShiftX),
       );
       this.camPos.copy(this._vDesiredPos);
       this.camLook.copy(this._vDesiredLook);
+
+      // Apply subtle vestibular horizon-lock camera roll around forward axis
+      const rollSin = Math.sin(this.headOut.cameraRollRad);
+      const rollCos = Math.cos(this.headOut.cameraRollRad);
+      this.camera.up.set(rx * rollSin, rollCos, rz * rollSin);
     } else if (this.cameraMode === 'hood' && !lookBack) {
-      this._vDesiredPos.set(player.x + fx * 0.45, 1.18, player.z + fz * 0.45);
-      this._vDesiredLook.set(player.x + fx * 20, 1.05, player.z + fz * 20);
+      this.camera.up.set(0, 1, 0);
+      this._vDesiredPos.set(player.x + fx * 0.45, cockpitProfile.hoodHeight + 0.36, player.z + fz * 0.45);
+      this._vDesiredLook.set(player.x + fx * 20, cockpitProfile.hoodHeight + 0.24, player.z + fz * 20);
       this.camPos.copy(this._vDesiredPos);
       this.camLook.copy(this._vDesiredLook);
     } else {
+      this.camera.up.set(0, 1, 0);
       // Lower, closer, aggressive GT/Forza stance showcasing rear diffuser, LED strip, fastback reflection & horizon depth!
       const baseDist = this.cameraMode === 'chase_far' ? 9.2 : 6.1;
       const baseHeight = this.cameraMode === 'chase_far' ? 3.25 : 2.02;
@@ -1131,9 +1351,9 @@ export class RacingEngine {
     }
 
     this.shakeTrauma = Math.max(0, this.shakeTrauma - dt * 1.85);
-    const kerbShake = player.surface === 'kerb' && Math.abs(player.speed) > 10 ? (isCockpitActive ? 0.035 : 0.08) : 0;
-    const speedShake = speedRatio > 0.85 ? (isCockpitActive ? 0.008 : 0.022) * (speedRatio - 0.85) * 4 : 0;
-    const shakeMag = this.shakeTrauma * this.shakeTrauma * (isCockpitActive ? 0.2 : 0.5) + kerbShake + speedShake;
+    const kerbShake = player.surface === 'kerb' && Math.abs(player.speed) > 10 ? (isCockpitActive ? 0.025 : 0.08) : 0;
+    const speedShake = speedRatio > 0.85 ? (isCockpitActive ? 0.007 : 0.022) * (speedRatio - 0.85) * 4 : 0;
+    const shakeMag = this.shakeTrauma * this.shakeTrauma * (isCockpitActive ? 0.18 : 0.5) + kerbShake + speedShake;
 
     const sx = shakeMag * (Math.sin(this.timeSec * 67) * 0.65 + (Math.random() - 0.5) * 0.35);
     const sy = shakeMag * (Math.cos(this.timeSec * 83) * 0.65 + (Math.random() - 0.5) * 0.35);
@@ -1197,6 +1417,8 @@ export class RacingEngine {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
@@ -1205,10 +1427,17 @@ export class RacingEngine {
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
 
+    for (const r of this.rigs) {
+      r.dispose();
+      this.scene.remove(r.root);
+    }
+    this.rigs = [];
+
     if (this.currentEnvMap) {
       this.currentEnvMap.dispose();
+      this.currentEnvMap = null;
     }
-    this.composer?.dispose();
+    this.scene.environment = null;
     this.audio.dispose();
     this.cockpit.dispose();
     this.effects.dispose();

@@ -49,6 +49,8 @@ export function PitStudioDrawer({ onClose, onCaptureCarSnapshot }: PitStudioDraw
   const inputCtxRef = useRef<AudioContext | null>(null);
   const outputCtxRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const mediaSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const processorRef = useRef<ScriptProcessorNode | null>(null);
   const nextStartRef = useRef(0);
 
   // 2. Image Studio (gemini-nano-banana-3, 1K/2K/4K)
@@ -82,16 +84,29 @@ export function PitStudioDrawer({ onClose, onCaptureCarSnapshot }: PitStudioDraw
   const [stratError, setStratError] = useState<string | null>(null);
 
   const stopVoice = () => {
+    if (processorRef.current) {
+      processorRef.current.onaudioprocess = null;
+      processorRef.current.disconnect();
+      processorRef.current = null;
+    }
+    if (mediaSourceRef.current) {
+      mediaSourceRef.current.disconnect();
+      mediaSourceRef.current = null;
+    }
     wsRef.current?.close();
     wsRef.current = null;
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
     if (inputCtxRef.current) {
-      void inputCtxRef.current.close();
+      if (inputCtxRef.current.state !== 'closed') {
+        void inputCtxRef.current.close().catch(() => {});
+      }
       inputCtxRef.current = null;
     }
     if (outputCtxRef.current) {
-      void outputCtxRef.current.close();
+      if (outputCtxRef.current.state !== 'closed') {
+        void outputCtxRef.current.close().catch(() => {});
+      }
       outputCtxRef.current = null;
     }
     setVoiceActive(false);
@@ -106,6 +121,10 @@ export function PitStudioDrawer({ onClose, onCaptureCarSnapshot }: PitStudioDraw
 
   const startVoice = async () => {
     setVoiceError(null);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setVoiceError('Browser atau izin halaman ini tidak mendukung akses mikrofon.');
+      return;
+    }
     setVoiceStatus('Menghubungkan ke radio pit...');
     try {
       const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
@@ -126,6 +145,8 @@ export function PitStudioDrawer({ onClose, onCaptureCarSnapshot }: PitStudioDraw
         setVoiceStatus('Radio Pit aktif — silakan bicara.');
         const src = inputCtx.createMediaStreamSource(stream);
         const proc = inputCtx.createScriptProcessor(4096, 1, 1);
+        mediaSourceRef.current = src;
+        processorRef.current = proc;
         src.connect(proc);
         proc.connect(inputCtx.destination);
         proc.onaudioprocess = (ev) => {

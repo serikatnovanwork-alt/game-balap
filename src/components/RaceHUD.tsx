@@ -1,5 +1,5 @@
 import { Camera, Pause, RotateCcw, Volume2, VolumeX } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { HudSnapshot, InputState, TrackData } from '../game/types';
 
 interface RaceHUDProps {
@@ -52,10 +52,10 @@ export function RaceHUD({
     setIsTouchDevice(Boolean(hasTouch));
   }, []);
 
-  // Build SVG minimap path once from track bounds
+  // Build SVG minimap path once per track (memoized so 14Hz HUD updates don't recompute geometry)
   const { bounds, samples } = track;
-  const bw = bounds.maxX - bounds.minX;
-  const bh = bounds.maxZ - bounds.minZ;
+  const bw = Math.max(1, bounds.maxX - bounds.minX);
+  const bh = Math.max(1, bounds.maxZ - bounds.minZ);
   const pad = 10;
   const mapW = 148;
   const mapH = 124;
@@ -66,11 +66,15 @@ export function RaceHUD({
   const toMapX = (wx: number) => offX + (wx - bounds.minX) * scale;
   const toMapY = (wz: number) => offY + (wz - bounds.minZ) * scale;
 
-  const trackPath =
-    samples
-      .filter((_, idx) => idx % 3 === 0)
-      .map((s, i) => `${i === 0 ? 'M' : 'L'}${toMapX(s.x).toFixed(1)},${toMapY(s.z).toFixed(1)}`)
-      .join(' ') + ' Z';
+  const trackPath = useMemo(() => {
+    if (samples.length === 0) return '';
+    return (
+      samples
+        .filter((_, idx) => idx % 3 === 0)
+        .map((s, i) => `${i === 0 ? 'M' : 'L'}${(offX + (s.x - bounds.minX) * scale).toFixed(1)},${(offY + (s.z - bounds.minZ) * scale).toFixed(1)}`)
+        .join(' ') + ' Z'
+    );
+  }, [samples, bounds.minX, bounds.minZ, offX, offY, scale]);
 
   // RPM Arc math (220° sweep from bottom-left to bottom-right)
   const rpmRatio = Math.max(0, Math.min(1, hud.rpm / Math.max(1, hud.maxRpm)));

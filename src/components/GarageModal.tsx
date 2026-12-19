@@ -61,7 +61,7 @@ export function GarageModal({ selectedCarId, onSelectCar, onRevCar, onClose }: G
     >
       <aside
         aria-label="Garasi 100 Mobil Mewah"
-        className="flex h-full w-full max-w-[540px] flex-col border-l border-white/15 bg-[#0b0f18]/95 text-slate-100 shadow-2xl backdrop-blur-md"
+        className="flex h-full w-full max-w-[540px] flex-col border-l border-white/15 bg-[#0b0f18]/98 text-slate-100 shadow-2xl"
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">

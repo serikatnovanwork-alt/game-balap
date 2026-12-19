@@ -808,11 +808,16 @@ export function createSkyTexture(theme: TimeTheme): THREE.CanvasTexture {
  * Balanced procedural PMREM environment map for crisp clearcoat reflections
  * WITHOUT blowing out sunset/daytime paint into harsh white blobs.
  */
+export interface EnvMapHandle {
+  texture: THREE.Texture;
+  dispose: () => void;
+}
+
 export function buildProceduralEnvMap(
   renderer: THREE.WebGLRenderer,
   theme: TimeTheme,
   skyTex: THREE.CanvasTexture,
-): THREE.Texture {
+): EnvMapHandle {
   const pmrem = new THREE.PMREMGenerator(renderer);
   pmrem.compileEquirectangularShader();
 
@@ -877,7 +882,9 @@ export function buildProceduralEnvMap(
   keySun.position.set(theme === 'night' ? -22 : 26, theme === 'sunset' ? 9.5 : 23, -24);
   envScene.add(keySun);
 
+  const prevTarget = renderer.getRenderTarget();
   const rt = pmrem.fromScene(envScene, 0.04);
+  renderer.setRenderTarget(prevTarget);
 
   skyGeo.dispose();
   skyMat.dispose();
@@ -893,5 +900,8 @@ export function buildProceduralEnvMap(
   keyMat.dispose();
   pmrem.dispose();
 
-  return rt.texture;
+  return {
+    texture: rt.texture,
+    dispose: () => rt.dispose(),
+  };
 }

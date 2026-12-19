@@ -7,7 +7,7 @@ import type { CircuitId, TimeTheme, TrackData } from './types';
 export interface LoadedCircuitAssets {
   group: THREE.Group;
   applyTheme: (theme: TimeTheme) => void;
-  update: (dt: number, timeSec: number, excitement?: number) => void;
+  update: (dt: number, timeSec: number, excitement?: number, camera?: THREE.Camera) => void;
   dispose: () => void;
 }
 
@@ -133,9 +133,10 @@ function tuneMaterials(
       const mat = orig.clone();
       if (mat instanceof THREE.MeshStandardMaterial) {
         const name = (mat.name || '').toLowerCase();
+        const cappedAniso = Math.min(4, maxAnisotropy);
 
         for (const tex of [mat.map, mat.normalMap, mat.roughnessMap, mat.metalnessMap, mat.emissiveMap]) {
-          if (tex) tex.anisotropy = maxAnisotropy;
+          if (tex) tex.anisotropy = cappedAniso;
         }
 
         if (
@@ -241,9 +242,71 @@ function placeAlongTrack(params: {
   if (!isObjectClearOfTrack(track, obj, 2.5)) {
     return false;
   }
-  tuneMaterials(obj, params.maxAnisotropy, params.emissiveTags, params.castShadow ?? true);
+  tuneMaterials(obj, params.maxAnisotropy, params.emissiveTags, params.castShadow ?? false);
   params.target.add(obj);
   return true;
+}
+
+/**
+ * Converts a repeated multi-mesh GLB prototype (e.g., 18 maples, 16 pines, 20 palms, 13 containers)
+ * into hardware GPU InstancedMeshes — collapsing 100–300 draw calls down to 2–8 draw calls!
+ */
+function mountInstancedGlbProp(params: {
+  source: THREE.Object3D;
+  transforms: Array<{ x: number; y?: number; z: number; yaw: number; scaleX: number; scaleY: number; scaleZ: number }>;
+  track: TrackData;
+  extraMargin?: number;
+  maxAnisotropy: number;
+  emissiveTags: EmissiveTag[];
+  castShadow?: boolean;
+  target: THREE.Group;
+}): void {
+  const { source, transforms, track, maxAnisotropy, emissiveTags, target } = params;
+  if (transforms.length === 0) return;
+
+  const proto = wrapGrounded(source, true);
+  tuneMaterials(proto, maxAnisotropy, emissiveTags, params.castShadow ?? false);
+  proto.updateMatrixWorld(true);
+
+  const protoBox = new THREE.Box3().setFromObject(proto);
+  const protoHalfX = protoBox.isEmpty() ? 2.5 : (protoBox.max.x - protoBox.min.x) * 0.5;
+  const protoHalfZ = protoBox.isEmpty() ? 2.5 : (protoBox.max.z - protoBox.min.z) * 0.5;
+  const clearanceExtra = params.extraMargin ?? 3.0;
+
+  const validMatrices: THREE.Matrix4[] = [];
+  const dummy = new THREE.Object3D();
+  for (const t of transforms) {
+    const rad = Math.hypot(protoHalfX * t.scaleX, protoHalfZ * t.scaleZ);
+    if (!isClearOfTrack(track, t.x, t.z, track.barrierOffset + clearanceExtra + rad * 0.85)) {
+      continue;
+    }
+    dummy.position.set(t.x, t.y ?? 0, t.z);
+    dummy.rotation.set(0, t.yaw, 0);
+    dummy.scale.set(t.scaleX, t.scaleY, t.scaleZ);
+    dummy.updateMatrix();
+    validMatrices.push(dummy.matrix.clone());
+  }
+  if (validMatrices.length === 0) return;
+
+  const combined = new THREE.Matrix4();
+  proto.traverse((child) => {
+    if (!(child as THREE.Mesh).isMesh) return;
+    const mesh = child as THREE.Mesh;
+    if (!mesh.visible || !mesh.geometry) return;
+    const mat = mesh.material;
+    const inst = new THREE.InstancedMesh(mesh.geometry, mat, validMatrices.length);
+    inst.castShadow = params.castShadow ?? false;
+    inst.receiveShadow = true;
+
+    for (let i = 0; i < validMatrices.length; i++) {
+      combined.multiplyMatrices(validMatrices[i], mesh.matrixWorld);
+      inst.setMatrixAt(i, combined);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    inst.computeBoundingSphere();
+    inst.frustumCulled = true;
+    target.add(inst);
+  });
 }
 
 export function loadCircuitGlbAssets(params: {
@@ -393,7 +456,7 @@ export function loadCircuitGlbAssets(params: {
         }
       }
 
-      // 5. Paddock Village, Marshals & Floodlights
+      // 5. Paddock Village, Marshals & Floodlights (selective shadows: disable castShadow on far paddock & small posts)
       if (fullRes.status === 'fulfilled') {
         const fullScene = fullRes.value;
         const marshalProto = findNode(fullScene, 'Marshal_Post_4');
@@ -409,6 +472,7 @@ export function loadCircuitGlbAssets(params: {
               scale: 1.32,
               maxAnisotropy,
               emissiveTags,
+              castShadow: false,
               target: assetGroup,
             });
           });
@@ -434,6 +498,7 @@ export function loadCircuitGlbAssets(params: {
               scale: 1.18,
               maxAnisotropy,
               emissiveTags,
+              castShadow: false,
               target: assetGroup,
             });
           });
@@ -461,7 +526,7 @@ export function loadCircuitGlbAssets(params: {
           obj.scale.setScalar(item.scale);
           obj.position.set(item.x, 0, item.z);
           obj.rotation.y = item.yaw;
-          tuneMaterials(obj, maxAnisotropy, emissiveTags, true);
+          tuneMaterials(obj, maxAnisotropy, emissiveTags, false);
           assetGroup.add(obj);
         }
       }
@@ -594,38 +659,45 @@ export function loadCircuitGlbAssets(params: {
         }
       }
 
-      // Colorful Shipping Container Stacks lining the start skyline, dockside corners & paddock
+      // Colorful Shipping Container Stacks -> GPU Instanced (collapses ~299 draw calls to ~23!)
       if (contRes.status === 'fulfilled') {
-        const heroContainers: Array<[number, number, number, number]> = [
-          [-34, -96, 1.25, Math.PI / 2],
-          [-46, -148, 1.35, Math.PI / 2],
-          [34, -26, 1.15, Math.PI / 2],
-          [34, -68, 1.15, Math.PI / 2],
-          [34, -110, 1.15, Math.PI / 2],
+        const containerTransforms: Array<{
+          x: number;
+          z: number;
+          yaw: number;
+          scaleX: number;
+          scaleY: number;
+          scaleZ: number;
+        }> = [
+          { x: -34, z: -96, yaw: Math.PI / 2, scaleX: 1.25, scaleY: 2.5, scaleZ: 1.25 },
+          { x: -46, z: -148, yaw: Math.PI / 2, scaleX: 1.35, scaleY: 2.7, scaleZ: 1.35 },
+          { x: 34, z: -26, yaw: Math.PI / 2, scaleX: 1.15, scaleY: 2.3, scaleZ: 1.15 },
+          { x: 34, z: -68, yaw: Math.PI / 2, scaleX: 1.15, scaleY: 2.3, scaleZ: 1.15 },
+          { x: 34, z: -110, yaw: Math.PI / 2, scaleX: 1.15, scaleY: 2.3, scaleZ: 1.15 },
         ];
-        for (const [cx, cz, sc, yaw] of heroContainers) {
-          const c = wrapGrounded(contRes.value, true);
-          c.scale.set(sc, sc * 2.0, sc);
-          c.position.set(cx, 0, cz);
-          c.rotation.y = yaw;
-          if (addIfClearOfTrack(assetGroup, track, c, 3.0)) {
-            tuneMaterials(c, maxAnisotropy, emissiveTags, true);
-          }
-        }
         const dockRatios = [0.16, 0.24, 0.34, 0.45, 0.58, 0.68, 0.78, 0.88];
         dockRatios.forEach((ratio, idx) => {
-          placeAlongTrack({
-            source: contRes.value,
-            track,
-            ratio,
-            side: idx % 2 === 0 ? -1 : 1,
-            extraDist: 8,
-            scale: 1.2,
-            yawOffset: Math.PI / 2,
-            maxAnisotropy,
-            emissiveTags,
-            target: assetGroup,
+          const s = track.samples[Math.floor(track.samples.length * ratio) % track.samples.length];
+          const side = idx % 2 === 0 ? -1 : 1;
+          const dist = track.barrierOffset + 14;
+          containerTransforms.push({
+            x: s.x + s.nx * side * dist,
+            z: s.z + s.nz * side * dist,
+            yaw: headingToAngle(s.tx, s.tz) + Math.PI / 2,
+            scaleX: 1.2,
+            scaleY: 1.2,
+            scaleZ: 1.2,
           });
+        });
+        mountInstancedGlbProp({
+          source: contRes.value,
+          transforms: containerTransforms,
+          track,
+          extraMargin: 3.0,
+          maxAnisotropy,
+          emissiveTags,
+          castShadow: false,
+          target: assetGroup,
         });
       }
 
@@ -726,39 +798,61 @@ export function loadCircuitGlbAssets(params: {
         }
       }
 
-      // Real 3D Autumn Maples & Alpine Pines lining the touge corners
+      // Real 3D Autumn Maples & Alpine Pines -> GPU Instanced (collapses 122 draw calls -> 7 draw calls!)
       if (mapleRes.status === 'fulfilled') {
-        for (let i = 0; i < 18; i++) {
-          placeAlongTrack({
-            source: mapleRes.value,
-            track,
-            ratio: (i + 0.35) / 18,
-            side: i % 2 === 0 ? 1 : -1,
-            extraDist: 7 + (i % 3) * 5,
-            scale: 1.25 + (i % 3) * 0.22,
-            maxAnisotropy,
-            emissiveTags,
-            castShadow: !isSoftwareGl,
-            target: assetGroup,
-          });
-        }
+        const mapleTransforms = Array.from({ length: 18 }, (_, i) => {
+          const ratio = (i + 0.35) / 18;
+          const s = track.samples[Math.floor(track.samples.length * ratio) % track.samples.length];
+          const side = i % 2 === 0 ? 1 : -1;
+          const dist = track.barrierOffset + 10 + (i % 3) * 5;
+          const sc = 1.25 + (i % 3) * 0.22;
+          return {
+            x: s.x + s.nx * side * dist,
+            z: s.z + s.nz * side * dist,
+            yaw: headingToAngle(s.tx, s.tz) + i * 0.9,
+            scaleX: sc,
+            scaleY: sc,
+            scaleZ: sc,
+          };
+        });
+        mountInstancedGlbProp({
+          source: mapleRes.value,
+          transforms: mapleTransforms,
+          track,
+          extraMargin: 3.0,
+          maxAnisotropy,
+          emissiveTags,
+          castShadow: false,
+          target: assetGroup,
+        });
       }
 
       if (pineRes.status === 'fulfilled') {
-        for (let i = 0; i < 16; i++) {
-          placeAlongTrack({
-            source: pineRes.value,
-            track,
-            ratio: (i + 0.72) / 16,
-            side: i % 2 === 0 ? -1 : 1,
-            extraDist: 11 + (i % 3) * 6,
-            scale: 1.15 + (i % 3) * 0.22,
-            maxAnisotropy,
-            emissiveTags,
-            castShadow: false,
-            target: assetGroup,
-          });
-        }
+        const pineTransforms = Array.from({ length: 16 }, (_, i) => {
+          const ratio = (i + 0.72) / 16;
+          const s = track.samples[Math.floor(track.samples.length * ratio) % track.samples.length];
+          const side = i % 2 === 0 ? -1 : 1;
+          const dist = track.barrierOffset + 14 + (i % 3) * 6;
+          const sc = 1.15 + (i % 3) * 0.22;
+          return {
+            x: s.x + s.nx * side * dist,
+            z: s.z + s.nz * side * dist,
+            yaw: headingToAngle(s.tx, s.tz) + i * 1.1,
+            scaleX: sc,
+            scaleY: sc,
+            scaleZ: sc,
+          };
+        });
+        mountInstancedGlbProp({
+          source: pineRes.value,
+          transforms: pineTransforms,
+          track,
+          extraMargin: 3.5,
+          maxAnisotropy,
+          emissiveTags,
+          castShadow: false,
+          target: assetGroup,
+        });
       }
     } else if (circuitId === 'monaco-skyline') {
       const [glassRes, needleRes, hotelRes, screenRes, palmRes] = await Promise.allSettled([
@@ -824,23 +918,33 @@ export function loadCircuitGlbAssets(params: {
         }
       }
 
-      // Coastal Luxury Fan Palms lining the Marina Bay Boulevard
+      // Coastal Luxury Fan Palms -> GPU Instanced (collapses 120 draw calls -> 6 draw calls!)
       if (palmRes.status === 'fulfilled') {
-        for (let i = 0; i < 20; i++) {
-          placeAlongTrack({
-            source: palmRes.value,
-            track,
-            ratio: (i + 0.15) / 20,
-            side: i % 2 === 0 ? 1 : -1,
-            extraDist: 6.5,
-            scale: 1.15 + (i % 3) * 0.15,
-            minTrackClearance: track.barrierOffset + 4,
-            maxAnisotropy,
-            emissiveTags,
-            castShadow: !isSoftwareGl,
-            target: assetGroup,
-          });
-        }
+        const palmTransforms = Array.from({ length: 20 }, (_, i) => {
+          const ratio = (i + 0.15) / 20;
+          const s = track.samples[Math.floor(track.samples.length * ratio) % track.samples.length];
+          const side = i % 2 === 0 ? 1 : -1;
+          const dist = track.barrierOffset + 9.5;
+          const sc = 1.15 + (i % 3) * 0.15;
+          return {
+            x: s.x + s.nx * side * dist,
+            z: s.z + s.nz * side * dist,
+            yaw: headingToAngle(s.tx, s.tz) + i * 0.85,
+            scaleX: sc,
+            scaleY: sc,
+            scaleZ: sc,
+          };
+        });
+        mountInstancedGlbProp({
+          source: palmRes.value,
+          transforms: palmTransforms,
+          track,
+          extraMargin: 3.5,
+          maxAnisotropy,
+          emissiveTags,
+          castShadow: false,
+          target: assetGroup,
+        });
       }
     }
 
@@ -856,7 +960,8 @@ export function loadCircuitGlbAssets(params: {
   return {
     group: assetGroup,
     applyTheme,
-    update: (dt: number, timeSec: number, excitement = 0.55) => spectators.update(dt, timeSec, excitement),
+    update: (dt: number, timeSec: number, excitement = 0.55, camera?: THREE.Camera) =>
+      spectators.update(dt, timeSec, excitement, camera),
     dispose: () => {
       disposed = true;
       spectators.dispose();

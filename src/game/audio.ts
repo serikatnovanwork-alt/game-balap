@@ -1,5 +1,15 @@
 import { getEngineSoundProfile, type EngineSoundProfile } from './engineSounds';
 
+function clampFreq(hz: number, min = 20, max = 18000): number {
+  if (!Number.isFinite(hz)) return min;
+  return Math.max(min, Math.min(max, hz));
+}
+
+function clampGain(val: number, max = 1.5): number {
+  if (!Number.isFinite(val)) return 0;
+  return Math.max(0, Math.min(max, val));
+}
+
 /**
  * Create a smooth soft-clipping waveshaper curve for authentic exhaust grit & metallic rasp.
  */
@@ -482,29 +492,33 @@ export class RacingAudio {
     }
 
     const p = this.profile;
-    const clampedRpm = Math.max(0, Math.min(1.08, rpmNorm));
+    const clampedRpm = Number.isFinite(rpmNorm) ? Math.max(0, Math.min(1.08, rpmNorm)) : 0;
+    const safeSpeed = Number.isFinite(speedKmh) ? Math.max(0, speedKmh) : 0;
+    const safeScale = clampGain(gainScale, 2);
 
     // Combustion oscillators tuned to exact cylinder count & firing order
-    const baseFreq = p.idleFreqHz + clampedRpm * p.peakFreqSpanHz + (nitroActive ? 26 : 0);
+    const baseFreq = clampFreq(p.idleFreqHz + clampedRpm * p.peakFreqSpanHz + (nitroActive ? 26 : 0), 22, 4800);
     this.engineOsc1.frequency.setTargetAtTime(baseFreq, now, 0.028);
-    this.engineOsc2.frequency.setTargetAtTime(baseFreq * p.harmonic2, now, 0.028);
-    this.engineOsc3.frequency.setTargetAtTime(baseFreq * p.harmonic3, now, 0.028);
-    this.engineSubOsc.frequency.setTargetAtTime(Math.max(22, baseFreq * p.subRatio), now, 0.032);
+    this.engineOsc2.frequency.setTargetAtTime(clampFreq(baseFreq * p.harmonic2), now, 0.028);
+    this.engineOsc3.frequency.setTargetAtTime(clampFreq(baseFreq * p.harmonic3), now, 0.028);
+    this.engineSubOsc.frequency.setTargetAtTime(clampFreq(baseFreq * p.subRatio, 20, 2400), now, 0.032);
 
-    const lpTarget = Math.min(
-      9500,
+    const lpTarget = clampFreq(
       p.lpBaseHz + clampedRpm * p.lpSpanHz + (throttle ? 580 : 0) + (nitroActive ? 750 : 0),
+      80,
+      9500,
     );
     this.engineFilter.frequency.setTargetAtTime(lpTarget, now, 0.035);
 
-    const combGain =
-      p.combustionGain * (0.12 + clampedRpm * 0.16 + (throttle ? 0.06 : 0)) * gainScale;
+    const combGain = clampGain(
+      p.combustionGain * (0.12 + clampedRpm * 0.16 + (throttle ? 0.06 : 0)) * safeScale,
+    );
     this.engineGain.gain.setTargetAtTime(combGain, now, 0.035);
 
     // Burble LFO slows down gently at idle and tightens up at mid RPM
     if (this.burbleLfo && this.burbleGain) {
-      this.burbleLfo.frequency.setTargetAtTime(p.burbleRateHz * (0.75 + clampedRpm * 1.1), now, 0.05);
-      const burbleAmp = p.burbleDepth * (throttle ? 130 : 210) * (1 - clampedRpm * 0.45);
+      this.burbleLfo.frequency.setTargetAtTime(clampFreq(p.burbleRateHz * (0.75 + clampedRpm * 1.1), 1, 120), now, 0.05);
+      const burbleAmp = Math.max(0, Math.min(600, p.burbleDepth * (throttle ? 130 : 210) * (1 - clampedRpm * 0.45)));
       this.burbleGain.gain.setTargetAtTime(burbleAmp, now, 0.05);
     }
 
@@ -512,10 +526,10 @@ export class RacingAudio {
     if (this.turboOsc && this.turboGain) {
       const turboActive = p.turboWhine > 0.01 && clampedRpm > 0.2;
       const spool = turboActive ? Math.pow(Math.max(0, clampedRpm - 0.2) / 0.8, 1.35) : 0;
-      const turboFreq = Math.min(6200, 620 + baseFreq * p.turboPitchMult * (0.55 + spool * 0.65));
+      const turboFreq = clampFreq(620 + baseFreq * p.turboPitchMult * (0.55 + spool * 0.65), 120, 6200);
       this.turboOsc.frequency.setTargetAtTime(turboFreq, now, 0.045);
       this.turboGain.gain.setTargetAtTime(
-        p.turboWhine * spool * (throttle ? 0.058 : 0.024) * gainScale,
+        clampGain(p.turboWhine * spool * (throttle ? 0.058 : 0.024) * safeScale),
         now,
         0.05,
       );
@@ -523,11 +537,11 @@ export class RacingAudio {
 
     // Straight-Cut Racing Transmission Whine (Track GT / F1 / Prototypes / EV gear reducer)
     if (this.gearboxOsc && this.gearboxGain) {
-      const speedNorm = Math.min(1, speedKmh / 260);
-      const gbFreq = 320 + speedNorm * 1450 + clampedRpm * 520;
+      const speedNorm = Math.min(1, safeSpeed / 260);
+      const gbFreq = clampFreq(320 + speedNorm * 1450 + clampedRpm * 520, 120, 6800);
       this.gearboxOsc.frequency.setTargetAtTime(gbFreq, now, 0.04);
       this.gearboxGain.gain.setTargetAtTime(
-        p.gearboxWhine * (0.012 + speedNorm * 0.045 + clampedRpm * 0.02) * gainScale,
+        clampGain(p.gearboxWhine * (0.012 + speedNorm * 0.045 + clampedRpm * 0.02) * safeScale),
         now,
         0.045,
       );
@@ -536,16 +550,17 @@ export class RacingAudio {
     // Electric Motor Inverter Layer (Pure EV + Hybrid Torque Fill)
     if (this.evOsc1 && this.evOsc2 && this.evFilter && this.evGain) {
       if (p.evWhine > 0.01) {
-        const evFreq = p.evBaseHz + Math.pow(clampedRpm, 0.9) * p.evSpanHz + (nitroActive ? 220 : 0);
+        const evFreq = clampFreq(p.evBaseHz + Math.pow(clampedRpm, 0.9) * p.evSpanHz + (nitroActive ? 220 : 0), 60, 7200);
         this.evOsc1.frequency.setTargetAtTime(evFreq, now, 0.03);
-        this.evOsc2.frequency.setTargetAtTime(evFreq * 1.504, now, 0.03);
-        this.evFilter.frequency.setTargetAtTime(Math.min(7200, evFreq * 1.65), now, 0.04);
-        const evLvl =
+        this.evOsc2.frequency.setTargetAtTime(clampFreq(evFreq * 1.504, 90, 11000), now, 0.03);
+        this.evFilter.frequency.setTargetAtTime(clampFreq(evFreq * 1.65, 100, 7200), now, 0.04);
+        const evLvl = clampGain(
           p.evWhine *
-          (p.combustionGain <= 0.01
-            ? 0.06 + clampedRpm * 0.19 + (throttle ? 0.05 : 0)
-            : 0.025 + clampedRpm * 0.06) *
-          gainScale;
+            (p.combustionGain <= 0.01
+              ? 0.06 + clampedRpm * 0.19 + (throttle ? 0.05 : 0)
+              : 0.025 + clampedRpm * 0.06) *
+            safeScale,
+        );
         this.evGain.gain.setTargetAtTime(evLvl, now, 0.04);
       } else {
         this.evGain.gain.setTargetAtTime(0, now, 0.05);
@@ -833,7 +848,9 @@ export class RacingAudio {
   public dispose(): void {
     this.stopRevPreview();
     if (this.ctx) {
-      void this.ctx.close();
+      if (this.ctx.state !== 'closed') {
+        void this.ctx.close().catch(() => {});
+      }
       this.ctx = null;
     }
     this.initialized = false;

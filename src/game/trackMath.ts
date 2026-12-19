@@ -181,17 +181,22 @@ export function queryTrackPosition(
 ): ClosestTrackResult {
   const { samples, roadHalfWidth, kerbWidth } = track;
   const n = samples.length;
+  if (n === 0) {
+    throw new Error('Track has no samples');
+  }
+  const safeX = Number.isFinite(x) ? x : samples[0].x;
+  const safeZ = Number.isFinite(z) ? z : samples[0].z;
 
   let bestIdx = 0;
   let bestDistSq = Infinity;
 
-  if (hintIndex !== undefined && hintIndex >= 0 && hintIndex < n) {
+  if (hintIndex !== undefined && Number.isInteger(hintIndex) && hintIndex >= 0 && hintIndex < n) {
     const window = 24;
     for (let o = -window; o <= window; o++) {
       const idx = (hintIndex + o + n) % n;
       const s = samples[idx];
-      const dx = x - s.x;
-      const dz = z - s.z;
+      const dx = safeX - s.x;
+      const dz = safeZ - s.z;
       const dSq = dx * dx + dz * dz;
       if (dSq < bestDistSq) {
         bestDistSq = dSq;
@@ -205,8 +210,8 @@ export function queryTrackPosition(
     bestDistSq = Infinity;
     for (let i = 0; i < n; i++) {
       const s = samples[i];
-      const dx = x - s.x;
-      const dz = z - s.z;
+      const dx = safeX - s.x;
+      const dz = safeZ - s.z;
       const dSq = dx * dx + dz * dz;
       if (dSq < bestDistSq) {
         bestDistSq = dSq;
@@ -216,8 +221,8 @@ export function queryTrackPosition(
   }
 
   const s = samples[bestIdx];
-  const dx = x - s.x;
-  const dz = z - s.z;
+  const dx = safeX - s.x;
+  const dz = safeZ - s.z;
   const lateralOffset = dx * s.nx + dz * s.nz;
   const absLat = Math.abs(lateralOffset);
 
@@ -278,7 +283,12 @@ export function updateCheckpointProgress(
   currentSampleIndex: number,
   totalSamples: number,
 ): { crossedFinishLine: boolean; checkpointState: CheckpointState } {
-  const sector = Math.floor((currentSampleIndex / totalSamples) * CHECKPOINT_COUNT);
+  const safeTotal = Math.max(1, totalSamples);
+  const wrappedIndex = ((Math.floor(currentSampleIndex) % safeTotal) + safeTotal) % safeTotal;
+  const sector = Math.max(
+    0,
+    Math.min(CHECKPOINT_COUNT - 1, Math.floor((wrappedIndex / safeTotal) * CHECKPOINT_COUNT)),
+  );
   let { nextCheckpoint, passedCount, lap } = state;
   let crossedFinishLine = false;
 

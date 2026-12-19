@@ -1,6 +1,7 @@
 // server.ts
 import "dotenv/config";
 import express from "express";
+import fs from "fs";
 import http from "http";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -198,7 +199,9 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, "../dist");
+    const parentDist = path.resolve(__dirname, "../dist");
+    const localDist = path.resolve(__dirname, "dist");
+    const distPath = fs.existsSync(parentDist) ? parentDist : localDist;
     app.use(express.static(distPath));
     app.get("*", (_req, res) => {
       res.sendFile(path.join(distPath, "index.html"));

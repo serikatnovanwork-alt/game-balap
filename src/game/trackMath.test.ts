@@ -103,4 +103,41 @@ test('luxury car catalog contains 100 unique cars with valid specs', () => {
   assert.equal(f1.engineSound.redlineRpm, 15000);
 });
 
+test('queryTrackPosition recovers cleanly from non-finite coordinates and invalid hints', () => {
+  const track = buildTrackData();
+  const res = queryTrackPosition(track, Number.NaN, Number.POSITIVE_INFINITY, -999);
+  assert.ok(Number.isFinite(res.lateralOffset));
+  assert.ok(Number.isFinite(res.progressT));
+  assert.ok(res.sampleIndex >= 0 && res.sampleIndex < track.samples.length);
+});
+
+test('updateCheckpointProgress safely wraps negative and out-of-range sample indices', () => {
+  const totalSamples = 420;
+  const init = { nextCheckpoint: 1, passedCount: 0, lap: 1 };
+  const over = updateCheckpointProgress(init, totalSamples, totalSamples);
+  assert.equal(over.crossedFinishLine, false);
+  assert.equal(over.checkpointState.lap, 1);
+
+  const neg = updateCheckpointProgress(init, -5, totalSamples);
+  assert.equal(neg.crossedFinishLine, false);
+  assert.ok(neg.checkpointState.nextCheckpoint >= 0 && neg.checkpointState.nextCheckpoint < CHECKPOINT_COUNT);
+});
+
+test('all 100 luxury car audio profiles have safe finite Web Audio frequencies and sequential numbering', () => {
+  const nums = new Set<number>();
+  for (const car of LUXURY_CARS) {
+    nums.add(car.number);
+    const p = car.engineSound;
+    assert.ok(Number.isFinite(p.idleFreqHz) && p.idleFreqHz >= 20, `${car.id} invalid idleFreqHz`);
+    assert.ok(Number.isFinite(p.peakFreqSpanHz) && p.peakFreqSpanHz > 0, `${car.id} invalid peakFreqSpanHz`);
+    assert.ok(Number.isFinite(p.harmonic2) && p.harmonic2 > 0, `${car.id} invalid harmonic2`);
+    assert.ok(Number.isFinite(p.harmonic3) && p.harmonic3 > 0, `${car.id} invalid harmonic3`);
+    assert.ok(Number.isFinite(p.formantHz) && p.formantHz >= 80, `${car.id} invalid formantHz`);
+    assert.ok(Number.isFinite(p.lpBaseHz) && p.lpBaseHz >= 80, `${car.id} invalid lpBaseHz`);
+    assert.ok(Number.isFinite(p.evBaseHz) && p.evBaseHz >= 40, `${car.id} invalid evBaseHz`);
+  }
+  assert.equal(nums.size, 100);
+});
+
+
 

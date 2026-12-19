@@ -343,6 +343,20 @@ export function computeAiInput(
   const needsBrake = car.speed > cornerTargetSpeed + 3.5;
 
   const steerThreshold = 0.055;
+  // Unstick recovery: if an AI car gets spun backward or pinned nose-first into a barrier,
+  // reverse briefly with inverted steering so it backs away and rejoins the racing line cleanly.
+  if (Math.abs(car.speed) < 2.2 && Math.abs(yawDiff) > 1.55) {
+    return {
+      throttle: false,
+      brake: true,
+      steerLeft: yawDiff < 0,
+      steerRight: yawDiff > 0,
+      handbrake: false,
+      nitro: false,
+      lookBack: false,
+    };
+  }
+
   return {
     throttle: !needsBrake,
     brake: needsBrake,
@@ -363,6 +377,19 @@ export function stepCarPhysics(
   totalLaps: number,
   allowMove: boolean,
 ): { didShift: boolean; collision: CollisionEvent | null } {
+  if (!Number.isFinite(dt) || dt <= 0) {
+    return { didShift: false, collision: null };
+  }
+  if (
+    !Number.isFinite(car.x) ||
+    !Number.isFinite(car.z) ||
+    !Number.isFinite(car.vx) ||
+    !Number.isFinite(car.vz) ||
+    !Number.isFinite(car.yaw)
+  ) {
+    resetCarToTrack(car, track);
+  }
+
   const { fx, fz } = angleToForward(car.yaw);
   const rx = -fz;
   const rz = fx;
@@ -620,9 +647,29 @@ export function stepCarPhysics(
   return { didShift: trans.didShift, collision };
 }
 
-export function resolveCarCollisions(cars: CarState[]): CollisionEvent[] {
+export function resolveCarCollisions(cars: CarState[], track?: TrackData): CollisionEvent[] {
   const events: CollisionEvent[] = [];
   const minDist = CAR_RADIUS * 1.95;
+
+  const syncCarSpeeds = (c: CarState) => {
+    const fwd = angleToForward(c.yaw);
+    const rx = -fwd.fz;
+    const rz = fwd.fx;
+    c.speed = c.vx * fwd.fx + c.vz * fwd.fz;
+    c.lateralSpeed = c.vx * rx + c.vz * rz;
+  };
+
+  const clampInsideBarriers = (c: CarState) => {
+    if (!track) return;
+    const q = queryTrackPosition(track, c.x, c.z, c.sampleIndex);
+    const maxOffset = track.barrierOffset - CAR_HALF_WIDTH;
+    if (Math.abs(q.lateralOffset) > maxOffset) {
+      const sign = Math.sign(q.lateralOffset);
+      const excess = Math.abs(q.lateralOffset) - maxOffset;
+      c.x -= q.sample.nx * sign * (excess + 0.04);
+      c.z -= q.sample.nz * sign * (excess + 0.04);
+    }
+  };
 
   for (let i = 0; i < cars.length; i++) {
     for (let j = i + 1; j < cars.length; j++) {
@@ -632,14 +679,17 @@ export function resolveCarCollisions(cars: CarState[]): CollisionEvent[] {
       const dz = b.z - a.z;
       const dist = Math.hypot(dx, dz);
 
-      if (dist > 0.001 && dist < minDist) {
-        const nx = dx / dist;
-        const nz = dz / dist;
+      if (dist < minDist) {
+        const nx = dist > 0.001 ? dx / dist : 1;
+        const nz = dist > 0.001 ? dz / dist : 0;
         const overlap = (minDist - dist) * 0.52;
         a.x -= nx * overlap;
         a.z -= nz * overlap;
         b.x += nx * overlap;
         b.z += nz * overlap;
+
+        clampInsideBarriers(a);
+        clampInsideBarriers(b);
 
         const rvx = b.vx - a.vx;
         const rvz = b.vz - a.vz;
@@ -652,6 +702,9 @@ export function resolveCarCollisions(cars: CarState[]): CollisionEvent[] {
           a.vz -= jImp * nz;
           b.vx += jImp * nx;
           b.vz += jImp * nz;
+
+          syncCarSpeeds(a);
+          syncCarSpeeds(b);
 
           const intensity = Math.min(1, Math.abs(velAlongNormal) / 18);
           if (intensity > 0.08) {
@@ -671,7 +724,10 @@ export function resolveCarCollisions(cars: CarState[]): CollisionEvent[] {
 }
 
 export function resetCarToTrack(car: CarState, track: TrackData): void {
-  const s = track.samples[car.sampleIndex];
+  const n = track.samples.length;
+  const safeIdx = n > 0 ? ((Math.floor(car.sampleIndex) % n) + n) % n : 0;
+  const s = track.samples[safeIdx];
+  car.sampleIndex = safeIdx;
   car.x = s.x;
   car.z = s.z;
   car.vx = 0;
@@ -679,11 +735,20 @@ export function resetCarToTrack(car: CarState, track: TrackData): void {
   car.speed = 0;
   car.lateralSpeed = 0;
   car.angularVel = 0;
+  car.steerAngle = 0;
+  car.shiftTimer = 0;
   car.yaw = headingToAngle(s.tx, s.tz);
+  car.nitroActive = false;
+  car.braking = false;
+  car.reversing = false;
   car.drifting = false;
+  car.driftAngleDeg = 0;
   car.driftScore = 0;
+  car.driftBankTimer = 0;
   car.bodyRoll = 0;
   car.bodyPitch = 0;
+  car.bodyRollVel = 0;
+  car.bodyPitchVel = 0;
   car.wrongWay = false;
 }
 
