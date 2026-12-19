@@ -7,6 +7,8 @@ import {
   queryTrackPosition,
   updateCheckpointProgress,
 } from './trackMath';
+import { CIRCUITS } from './circuits';
+import { LUXURY_CARS } from './carCatalog';
 
 test('buildTrackData builds closed circuit with valid length and bounds', () => {
   const track = buildTrackData();
@@ -56,3 +58,30 @@ test('isWrongWay flags reverse heading above threshold speed', () => {
   assert.equal(isWrongWay(s, -s.tx, -s.tz, 30), true);
   assert.equal(isWrongWay(s, -s.tx, -s.tz, 2), false); // stationary or slow turn
 });
+
+test('all 5 switchable circuits build valid closed tracks', () => {
+  assert.equal(CIRCUITS.length, 5);
+  for (const circuit of CIRCUITS) {
+    const track = buildTrackData(circuit.id);
+    assert.ok(track.samples.length > 200, `${circuit.id} samples too few`);
+    assert.ok(track.totalLength > 900, `${circuit.id} length too short: ${track.totalLength}`);
+    assert.equal(track.checkpointIndices.length, CHECKPOINT_COUNT);
+    for (const s of track.samples) {
+      assert.ok(Number.isFinite(s.x) && Number.isFinite(s.z), `${circuit.id} non-finite sample`);
+    }
+  }
+});
+
+test('luxury car catalog contains 100 unique cars with valid specs', () => {
+  assert.equal(LUXURY_CARS.length, 100);
+  const ids = new Set(LUXURY_CARS.map((c) => c.id));
+  assert.equal(ids.size, 100);
+  const modelsUsed = new Set(LUXURY_CARS.map((c) => c.modelKey));
+  assert.equal(modelsUsed.size, 18, 'All 18 downloaded 3D car chassis should be used across the 100 cars');
+  for (const car of LUXURY_CARS) {
+    assert.ok(car.topSpeedKmh >= 240 && car.topSpeedKmh <= 500);
+    assert.ok(car.topSpeedMult > 0.8 && car.topSpeedMult < 1.3);
+    assert.ok(car.accelMult > 0.8 && car.accelMult < 1.3);
+  }
+});
+

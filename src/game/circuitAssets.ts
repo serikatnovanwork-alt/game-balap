@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { headingToAngle } from './trackMath';
-import type { TimeTheme, TrackData } from './types';
 import { createSpectatorSystem } from './spectators';
+import { headingToAngle } from './trackMath';
+import type { CircuitId, TimeTheme, TrackData } from './types';
 
 export interface LoadedCircuitAssets {
   group: THREE.Group;
@@ -16,11 +16,20 @@ interface EmissiveTag {
   kind: 'glass' | 'floodlight' | 'gantryLamp' | 'vehicleLamp';
 }
 
-const ASSET_BASE = '/assets/models/circuit/';
+const GP_ASSET_BASE = '/assets/models/circuit/';
+const THEME_ASSET_BASE = '/assets/models/circuits/';
 
-/**
- * Checks that a world XZ point is safely clear of all track samples.
- */
+const sharedLoader = new GLTFLoader();
+const glbCache = new Map<string, Promise<THREE.Group>>();
+
+function loadCachedGlb(url: string): Promise<THREE.Group> {
+  const existing = glbCache.get(url);
+  if (existing) return existing;
+  const p = sharedLoader.loadAsync(url).then((gltf) => gltf.scene);
+  glbCache.set(url, p);
+  return p;
+}
+
 function isClearOfTrack(track: TrackData, x: number, z: number, minDist: number): boolean {
   const minDistSq = minDist * minDist;
   for (let i = 0; i < track.samples.length; i += 2) {
@@ -32,10 +41,6 @@ function isClearOfTrack(track: TrackData, x: number, z: number, minDist: number)
   return true;
 }
 
-/**
- * Repositions a cloned object inside a wrapper group so its bottom sits flush at Y = 0
- * and its X/Z center sits cleanly on the wrapper's local origin.
- */
 function wrapGrounded(source: THREE.Object3D, centerXZ = true): THREE.Group {
   const wrapper = new THREE.Group();
   const clone = source.clone(true);
@@ -57,11 +62,6 @@ function wrapGrounded(source: THREE.Object3D, centerXZ = true): THREE.Group {
   return wrapper;
 }
 
-/**
- * Tunes imported glTF materials to blend seamlessly with Apex Horizon's ACES Filmic
- * glare-free lighting and Bloom threshold (0.92). Clones materials per theme category
- * so night/sunset glass & floodlight glows stay crisp without blowing out to white.
- */
 function tuneMaterials(
   root: THREE.Object3D,
   maxAnisotropy: number,
@@ -75,7 +75,6 @@ function tuneMaterials(
     if (!(obj as THREE.Mesh).isMesh) return;
     const mesh = obj as THREE.Mesh;
 
-    // Hide the static baked-in light pod on Start_Finish_Gantry so our animated 5-light F1 pod sits cleanly alone
     if (hideStaticGantryPod) {
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       const isStaticPod = mats.some((m) => {
@@ -99,13 +98,16 @@ function tuneMaterials(
       if (mat instanceof THREE.MeshStandardMaterial) {
         const name = (mat.name || '').toLowerCase();
 
-        // Crisp mipmap/anisotropy sharpness on embedded PBR textures
         for (const tex of [mat.map, mat.normalMap, mat.roughnessMap, mat.metalnessMap, mat.emissiveMap]) {
           if (tex) tex.anisotropy = maxAnisotropy;
         }
 
-        // Restrain bright white roofs/walls so UnrealBloomPass never white-outs
-        if (name.includes('roof_white') || name.includes('st_roof') || name.includes('canopy_white') || name.includes('st_steel_white')) {
+        if (
+          name.includes('roof_white') ||
+          name.includes('st_roof') ||
+          name.includes('canopy_white') ||
+          name.includes('st_steel_white')
+        ) {
           mat.color.multiplyScalar(0.84);
           mat.roughness = Math.max(mat.roughness, 0.58);
           mat.envMapIntensity = 0.65;
@@ -115,19 +117,17 @@ function tuneMaterials(
         } else if (name.includes('gantry_grey') || name.includes('post_grey') || name.includes('rail_silver')) {
           mat.envMapIntensity = 0.9;
         } else {
-          mat.envMapIntensity = Math.min(mat.envMapIntensity ?? 1, 0.85);
+          mat.envMapIntensity = Math.min(mat.envMapIntensity ?? 1, 0.82);
         }
 
-        // Tag glowing architectural glass, start lamps, and light mast floodlights
-        if (name.includes('pit_glass')) {
+        if (name.includes('pit_glass') || name.includes('window') || name.includes('facade_glass') || name.includes('glass_blue')) {
           mat.roughness = 0.14;
           mat.metalness = 0.55;
-          mat.envMapIntensity = 1.05;
+          mat.envMapIntensity = 1.0;
           mat.emissive = new THREE.Color(0xdbeafe);
-          mat.emissiveIntensity = 0.15;
+          mat.emissiveIntensity = 0.14;
           emissiveTags.push({ mat, kind: 'glass' });
         } else if (name.includes('st_glass')) {
-          // Grandstand wind-screen stays subtle dark reflective glass, not a glowing wall at night
           mat.roughness = 0.1;
           mat.metalness = 0.25;
           mat.transparent = true;
@@ -140,7 +140,7 @@ function tuneMaterials(
           mat.emissive = new THREE.Color(0xef4444);
           mat.emissiveIntensity = 0.45;
           emissiveTags.push({ mat, kind: 'gantryLamp' });
-        } else if (name.includes('lamp') || name.includes('light_panel') || name.includes('flood')) {
+        } else if (name.includes('lamp') || name.includes('light_panel') || name.includes('flood') || name.includes('screen')) {
           mat.emissive = new THREE.Color(0xfff0cc);
           mat.emissiveIntensity = 0.35;
           emissiveTags.push({ mat, kind: 'floodlight' });
@@ -167,20 +167,51 @@ function findNode(root: THREE.Object3D, name: string): THREE.Object3D | null {
 }
 
 /**
- * Loads locally stored CC BY 4.0 3D racing circuit assets (.glb) from /assets/models/circuit/,
- * aligns them flush to our trackMath.ts spline, and gracefully hides procedural fallbacks once ready.
+ * Helper to place a real GLB prop safely outside the track barrier along a spline ratio.
  */
+function placeAlongTrack(params: {
+  source: THREE.Object3D;
+  track: TrackData;
+  ratio: number;
+  side: -1 | 1;
+  extraDist: number;
+  scale: number;
+  yawOffset?: number;
+  minTrackClearance?: number;
+  maxAnisotropy: number;
+  emissiveTags: EmissiveTag[];
+  castShadow?: boolean;
+  target: THREE.Group;
+}): boolean {
+  const { track, ratio, side, extraDist, scale } = params;
+  const idx = Math.floor(((ratio % 1) + 1) % 1 * track.samples.length);
+  const s = track.samples[idx];
+  const x = s.x + s.nx * (side * (track.barrierOffset + extraDist));
+  const z = s.z + s.nz * (side * (track.barrierOffset + extraDist));
+  if (!isClearOfTrack(track, x, z, params.minTrackClearance ?? track.barrierOffset + 4)) {
+    return false;
+  }
+  const obj = wrapGrounded(params.source, true);
+  obj.scale.setScalar(scale);
+  obj.position.set(x, 0, z);
+  obj.rotation.y = Math.atan2(s.x - x, s.z - z) + (params.yawOffset ?? 0);
+  tuneMaterials(obj, params.maxAnisotropy, params.emissiveTags, params.castShadow ?? true);
+  params.target.add(obj);
+  return true;
+}
+
 export function loadCircuitGlbAssets(params: {
   sceneGroup: THREE.Group;
   fallbackGroup: THREE.Group;
   track: TrackData;
+  circuitId: CircuitId;
   maxAnisotropy: number;
   isSoftwareGl: boolean;
   initialTheme: TimeTheme;
 }): LoadedCircuitAssets {
-  const { sceneGroup, fallbackGroup, track, maxAnisotropy, isSoftwareGl } = params;
+  const { sceneGroup, fallbackGroup, track, circuitId, maxAnisotropy, isSoftwareGl } = params;
   const assetGroup = new THREE.Group();
-  assetGroup.name = 'ImportedCircuitAssets';
+  assetGroup.name = `ImportedCircuitAssets_${circuitId}`;
   sceneGroup.add(assetGroup);
 
   const spectators = createSpectatorSystem(maxAnisotropy, isSoftwareGl);
@@ -193,11 +224,10 @@ export function loadCircuitGlbAssets(params: {
     for (const tag of emissiveTags) {
       if (tag.kind === 'glass') {
         tag.mat.emissive.setHex(theme === 'night' ? 0xf5d6a6 : theme === 'sunset' ? 0xf4c496 : 0xcbdfff);
-        tag.mat.emissiveIntensity = theme === 'night' ? 0.58 : theme === 'sunset' ? 0.22 : 0.08;
+        tag.mat.emissiveIntensity = theme === 'night' ? 0.56 : theme === 'sunset' ? 0.22 : 0.08;
       } else if (tag.kind === 'floodlight') {
-        tag.mat.emissiveIntensity = theme === 'night' ? 1.8 : theme === 'sunset' ? 0.55 : 0.08;
+        tag.mat.emissiveIntensity = theme === 'night' ? 1.55 : theme === 'sunset' ? 0.48 : 0.08;
       } else if (tag.kind === 'gantryLamp') {
-        // Keep gantry red LED subtle so our 5 animated countdown pods remain the hero signal
         tag.mat.emissiveIntensity = theme === 'night' ? 0.55 : 0.22;
       } else if (tag.kind === 'vehicleLamp') {
         tag.mat.emissiveIntensity = theme === 'night' ? 0.9 : 0.12;
@@ -205,255 +235,558 @@ export function loadCircuitGlbAssets(params: {
     }
   };
 
-  const loader = new GLTFLoader();
-  loader.setPath(ASSET_BASE);
-
-  const loadOne = (file: string) =>
-    new Promise<THREE.Group>((resolve, reject) => {
-      loader.load(
-        file,
-        (gltf) => resolve(gltf.scene),
-        undefined,
-        (err) => reject(err),
-      );
-    });
-
-  let mountedAnyHero = false;
-
-  Promise.allSettled([
-    loadOne('start-finish-gantry.glb'),
-    loadOne('covered-race-grandstand.glb'),
-    loadOne('pit-garage-block.glb'),
-    loadOne('race-control-tower.glb'),
-    loadOne('race-circuit-pit-lane.glb'),
-  ]).then(([gantryRes, standRes, pitRes, towerRes, fullRes]) => {
+  const mountCommonStartLine = async (includeFullGpPaddock: boolean) => {
+    const [gantryRes, standRes, pitRes, towerRes, fullRes] = await Promise.allSettled([
+      loadCachedGlb(`${GP_ASSET_BASE}start-finish-gantry.glb`),
+      loadCachedGlb(`${GP_ASSET_BASE}covered-race-grandstand.glb`),
+      includeFullGpPaddock ? loadCachedGlb(`${GP_ASSET_BASE}pit-garage-block.glb`) : Promise.reject(new Error('skip')),
+      includeFullGpPaddock ? loadCachedGlb(`${GP_ASSET_BASE}race-control-tower.glb`) : Promise.reject(new Error('skip')),
+      includeFullGpPaddock ? loadCachedGlb(`${GP_ASSET_BASE}race-circuit-pit-lane.glb`) : Promise.reject(new Error('skip')),
+    ]);
     if (disposed) return;
 
+    let mountedAnyHero = false;
     const s0 = track.samples[0];
     const startYaw = headingToAngle(s0.tx, s0.tz);
 
-    // 1. Start / Finish Steel Truss Gantry (spans cleanly outside 21m road, footings at +-14.6m)
+    // 1. Start / Finish Steel Truss Gantry
     if (gantryRes.status === 'fulfilled') {
-      const node = findNode(gantryRes.value, 'Gantry');
-      if (node) {
-        const g = wrapGrounded(node, true);
-        // Native size: [15.6, 7.2, 1.2] -> scale to span 29.3m wide x 9.95m tall
-        g.scale.set(1.88, 1.38, 1.55);
-        g.position.set(s0.x, 0, s0.z);
-        g.rotation.y = startYaw;
-        tuneMaterials(g, maxAnisotropy, emissiveTags, true, true);
-        assetGroup.add(g);
-        mountedAnyHero = true;
-      }
+      const node = findNode(gantryRes.value, 'Gantry') ?? gantryRes.value;
+      const g = wrapGrounded(node, true);
+      g.scale.set(1.88, 1.38, 1.55);
+      g.position.set(s0.x, 0, s0.z);
+      g.rotation.y = startYaw;
+      tuneMaterials(g, maxAnisotropy, emissiveTags, true, true);
+      assetGroup.add(g);
+      mountedAnyHero = true;
     }
 
-    // 2. Cable-Stayed Covered Red Race Grandstands (red terraced seats face +X onto main straight!)
+    // 2. Covered Red Race Grandstand(s)
     const grandstandWrappers: Array<{ wrapper: THREE.Group; density: number; seed: number }> = [];
     if (standRes.status === 'fulfilled') {
-      const node = findNode(standRes.value, 'Stand');
-      if (node) {
-        const standPlacements = [
-          { x: -34, z: -42, yaw: -Math.PI / 2, scale: 0.94, density: 0.72, seed: 101 },
-          { x: -34, z: -112, yaw: -Math.PI / 2, scale: 0.94, density: 0.65, seed: 202 },
-          // Additional spectator grandstand overlooking the wide Drift Bowl exit
-          { x: 306, z: 98, yaw: Math.PI / 2, scale: 0.72, density: 0.52, seed: 303 },
-        ];
-        for (const p of standPlacements) {
-          if (p.x > 50 && !isClearOfTrack(track, p.x, p.z, track.barrierOffset + 6)) continue;
-          const stand = wrapGrounded(node, true);
-          stand.scale.setScalar(p.scale);
-          stand.position.set(p.x, 0, p.z);
-          stand.rotation.y = p.yaw;
-          tuneMaterials(stand, maxAnisotropy, emissiveTags, true);
-          assetGroup.add(stand);
-          grandstandWrappers.push({ wrapper: stand, density: p.density, seed: p.seed });
-        }
-        mountedAnyHero = true;
+      const node = findNode(standRes.value, 'Stand') ?? standRes.value;
+      const standPlacements = includeFullGpPaddock
+        ? [
+            { x: -34, z: -42, yaw: -Math.PI / 2, scale: 0.94, density: 0.72, seed: 101 },
+            { x: -34, z: -112, yaw: -Math.PI / 2, scale: 0.94, density: 0.65, seed: 202 },
+            { x: 306, z: 98, yaw: Math.PI / 2, scale: 0.72, density: 0.52, seed: 303 },
+          ]
+        : [
+            { x: -34, z: -42, yaw: -Math.PI / 2, scale: 0.88, density: 0.68, seed: 101 },
+          ];
+      for (const p of standPlacements) {
+        if (Math.abs(p.x) > 50 && !isClearOfTrack(track, p.x, p.z, track.barrierOffset + 6)) continue;
+        const stand = wrapGrounded(node, true);
+        stand.scale.setScalar(p.scale);
+        stand.position.set(p.x, 0, p.z);
+        stand.rotation.y = p.yaw;
+        tuneMaterials(stand, maxAnisotropy, emissiveTags, true);
+        assetGroup.add(stand);
+        grandstandWrappers.push({ wrapper: stand, density: p.density, seed: p.seed });
       }
+      mountedAnyHero = true;
     }
 
-    // 3. Modern 2-Story Pit Garage Complex (right flank facing -X onto main straight)
     const pitBlockWrappers: Array<{ wrapper: THREE.Group; index: number }> = [];
-    if (pitRes.status === 'fulfilled') {
-      const pitsNode = findNode(pitRes.value, 'Pits');
-      if (pitsNode) {
-        const carANode = findNode(pitRes.value, 'CarA');
-        const carBNode = findNode(pitRes.value, 'CarB');
-        const tyresANode = findNode(pitRes.value, 'TyresA');
-        const tyresBNode = findNode(pitRes.value, 'TyresB');
 
-        [-46, -80].forEach((gz, pitIdx) => {
-          const pitBlock = new THREE.Group();
-          const pits = wrapGrounded(pitsNode, true);
-          pitBlock.add(pits);
+    if (includeFullGpPaddock) {
+      // 3. Pit Garage Complex
+      if (pitRes.status === 'fulfilled') {
+        const pitsNode = findNode(pitRes.value, 'Pits');
+        if (pitsNode) {
+          const carANode = findNode(pitRes.value, 'CarA');
+          const carBNode = findNode(pitRes.value, 'CarB');
+          const tyresANode = findNode(pitRes.value, 'TyresA');
+          const tyresBNode = findNode(pitRes.value, 'TyresB');
 
-          // Include parked pit-lane cars & tire stacks flush in front of the open garage bays (+Z side)
-          if (carANode) {
-            const c = wrapGrounded(carANode, true);
-            c.position.set(-7.5, 0, 7.6);
-            pitBlock.add(c);
-          }
-          if (carBNode) {
-            const c = wrapGrounded(carBNode, true);
-            c.position.set(4.5, 0, 7.6);
-            pitBlock.add(c);
-          }
-          if (tyresANode) {
-            const t = wrapGrounded(tyresANode, true);
-            t.position.set(-4.2, 0, 6.2);
-            pitBlock.add(t);
-          }
-          if (tyresBNode) {
-            const t = wrapGrounded(tyresBNode, true);
-            t.position.set(7.6, 0, 6.2);
-            pitBlock.add(t);
-          }
-
-          pitBlock.scale.setScalar(1.22);
-          pitBlock.position.set(35.5, 0, gz);
-          pitBlock.rotation.y = -Math.PI / 2; // Open garage bays face -X (toward track!)
-          tuneMaterials(pitBlock, maxAnisotropy, emissiveTags, true);
-          assetGroup.add(pitBlock);
-          pitBlockWrappers.push({ wrapper: pitBlock, index: pitIdx });
-        });
-        mountedAnyHero = true;
+          [-46, -80].forEach((gz, pitIdx) => {
+            const pitBlock = new THREE.Group();
+            pitBlock.add(wrapGrounded(pitsNode, true));
+            if (carANode) {
+              const c = wrapGrounded(carANode, true);
+              c.position.set(-7.5, 0, 7.6);
+              pitBlock.add(c);
+            }
+            if (carBNode) {
+              const c = wrapGrounded(carBNode, true);
+              c.position.set(4.5, 0, 7.6);
+              pitBlock.add(c);
+            }
+            if (tyresANode) {
+              const t = wrapGrounded(tyresANode, true);
+              t.position.set(-4.2, 0, 6.2);
+              pitBlock.add(t);
+            }
+            if (tyresBNode) {
+              const t = wrapGrounded(tyresBNode, true);
+              t.position.set(7.6, 0, 6.2);
+              pitBlock.add(t);
+            }
+            pitBlock.scale.setScalar(1.22);
+            pitBlock.position.set(35.5, 0, gz);
+            pitBlock.rotation.y = -Math.PI / 2;
+            tuneMaterials(pitBlock, maxAnisotropy, emissiveTags, true);
+            assetGroup.add(pitBlock);
+            pitBlockWrappers.push({ wrapper: pitBlock, index: pitIdx });
+          });
+          mountedAnyHero = true;
+        }
       }
-    }
 
-    // 4. Panoramic Race Control Tower (beside start/finish line on the right flank)
-    if (towerRes.status === 'fulfilled') {
-      const towerNode = findNode(towerRes.value, 'Tower');
-      if (towerNode) {
-        const tower = wrapGrounded(towerNode, true);
-        tower.scale.setScalar(1.38);
-        tower.position.set(31.5, 0, -14);
-        tower.rotation.y = -Math.PI / 2;
-        tuneMaterials(tower, maxAnisotropy, emissiveTags, true);
-        assetGroup.add(tower);
-        mountedAnyHero = true;
+      // 4. Race Control Tower
+      if (towerRes.status === 'fulfilled') {
+        const towerNode = findNode(towerRes.value, 'Tower');
+        if (towerNode) {
+          const tower = wrapGrounded(towerNode, true);
+          tower.scale.setScalar(1.38);
+          tower.position.set(31.5, 0, -14);
+          tower.rotation.y = -Math.PI / 2;
+          tuneMaterials(tower, maxAnisotropy, emissiveTags, true);
+          assetGroup.add(tower);
+          mountedAnyHero = true;
+        }
       }
-      const coneNode = findNode(towerRes.value, 'Cone');
-      if (coneNode) {
-        const coneCoords: Array<[number, number]> = [
-          [22.5, -6], [22.5, -18], [22.5, -30], [22.5, -94],
+
+      // 5. Paddock Village, Marshals & Floodlights
+      if (fullRes.status === 'fulfilled') {
+        const fullScene = fullRes.value;
+        const marshalProto = findNode(fullScene, 'Marshal_Post_4');
+        if (marshalProto) {
+          [0.16, 0.30, 0.48, 0.65, 0.84].forEach((ratio) => {
+            const s = track.samples[Math.floor(track.samples.length * ratio)];
+            placeAlongTrack({
+              source: marshalProto,
+              track,
+              ratio,
+              side: s.curvature >= 0 ? -1 : 1,
+              extraDist: 5.2,
+              scale: 1.32,
+              maxAnisotropy,
+              emissiveTags,
+              target: assetGroup,
+            });
+          });
+        }
+
+        const mastProto = findNode(fullScene, 'Light_Mast_9');
+        if (mastProto) {
+          const mastSpecs: Array<{ ratio: number; side: -1 | 1; distExtra: number }> = [
+            { ratio: 0.03, side: -1, distExtra: 26 },
+            { ratio: 0.09, side: 1, distExtra: 32 },
+            { ratio: 0.21, side: -1, distExtra: 9 },
+            { ratio: 0.36, side: 1, distExtra: 9 },
+            { ratio: 0.56, side: -1, distExtra: 9 },
+            { ratio: 0.74, side: 1, distExtra: 9 },
+          ];
+          mastSpecs.forEach((ms) => {
+            placeAlongTrack({
+              source: mastProto,
+              track,
+              ratio: ms.ratio,
+              side: ms.side,
+              extraDist: ms.distExtra,
+              scale: 1.18,
+              maxAnisotropy,
+              emissiveTags,
+              target: assetGroup,
+            });
+          });
+        }
+
+        const paddockItems: Array<{ node: string; x: number; z: number; yaw: number; scale: number }> = [
+          { node: 'Team_Truck_37', x: 58, z: -26, yaw: Math.PI / 2, scale: 1.35 },
+          { node: 'Team_Truck_38', x: 58, z: -42, yaw: Math.PI / 2, scale: 1.35 },
+          { node: 'Team_Truck_41', x: 58, z: -74, yaw: Math.PI / 2, scale: 1.35 },
+          { node: 'Team_Truck_43', x: 58, z: -90, yaw: Math.PI / 2, scale: 1.35 },
+          { node: 'Team_Van_39', x: 57, z: -56, yaw: Math.PI / 2, scale: 1.32 },
+          { node: 'Team_Van_40', x: 57, z: -64, yaw: Math.PI / 2, scale: 1.32 },
+          { node: 'Gazebo_44', x: 49, z: -32, yaw: 0, scale: 1.35 },
+          { node: 'Gazebo_45', x: 49, z: -48, yaw: 0.1, scale: 1.35 },
+          { node: 'Gazebo_46', x: 49, z: -62, yaw: -0.1, scale: 1.35 },
+          { node: 'Gazebo_47', x: 49, z: -78, yaw: 0, scale: 1.35 },
+          { node: 'Cabin_49', x: 68, z: -50, yaw: Math.PI / 2, scale: 1.45 },
+          { node: 'Cabin_50', x: 68, z: -86, yaw: Math.PI / 2, scale: 1.45 },
         ];
-        for (const [cx, cz] of coneCoords) {
-          const cone = wrapGrounded(coneNode, true);
-          cone.scale.setScalar(1.25);
-          cone.position.set(cx, 0, cz);
-          tuneMaterials(cone, maxAnisotropy, emissiveTags, false);
-          assetGroup.add(cone);
+        for (const item of paddockItems) {
+          if (!isClearOfTrack(track, item.x, item.z, track.barrierOffset + 6)) continue;
+          const src = findNode(fullScene, item.node);
+          if (!src) continue;
+          const obj = wrapGrounded(src, true);
+          obj.scale.setScalar(item.scale);
+          obj.position.set(item.x, 0, item.z);
+          obj.rotation.y = item.yaw;
+          tuneMaterials(obj, maxAnisotropy, emissiveTags, true);
+          assetGroup.add(obj);
         }
       }
     }
 
-    // 5. Paddock Village, Corner Marshal Posts, & Floodlight Masts from full circuit GLB
-    if (fullRes.status === 'fulfilled') {
-      const fullScene = fullRes.value;
-
-      // 5a. Corner Marshal Observation Posts placed safely behind guardrails at key turns
-      const marshalProto = findNode(fullScene, 'Marshal_Post_4');
-      if (marshalProto) {
-        const marshalRatios = [0.16, 0.30, 0.48, 0.65, 0.84];
-        marshalRatios.forEach((ratio, idx) => {
-          const s = track.samples[Math.floor(track.samples.length * ratio)];
-          const side = s.curvature >= 0 ? -1 : 1; // outside of corner
-          const mx = s.x + s.nx * (side * (track.barrierOffset + 5.2));
-          const mz = s.z + s.nz * (side * (track.barrierOffset + 5.2));
-          const post = wrapGrounded(marshalProto, true);
-          post.scale.setScalar(1.32);
-          post.position.set(mx, 0, mz);
-          // Orient booth window toward track centerline
-          post.rotation.y = Math.atan2(s.x - mx, s.z - mz);
-          post.name = `MarshalPost_${idx}`;
-          tuneMaterials(post, maxAnisotropy, emissiveTags, true);
-          assetGroup.add(post);
-        });
-      }
-
-      // 5b. Tall Stadium Floodlight Masts framing main straight & major sectors
-      const mastProto = findNode(fullScene, 'Light_Mast_9');
-      if (mastProto) {
-        const mastSpecs: Array<{ ratio: number; side: -1 | 1; distExtra: number }> = [
-          { ratio: 0.03, side: -1, distExtra: 26 },
-          { ratio: 0.09, side: 1, distExtra: 32 },
-          { ratio: 0.21, side: -1, distExtra: 9 },
-          { ratio: 0.36, side: 1, distExtra: 9 },
-          { ratio: 0.56, side: -1, distExtra: 9 },
-          { ratio: 0.74, side: 1, distExtra: 9 },
-        ];
-        mastSpecs.forEach((ms, idx) => {
-          const s = track.samples[Math.floor(track.samples.length * ms.ratio)];
-          const mx = s.x + s.nx * (ms.side * (track.barrierOffset + ms.distExtra));
-          const mz = s.z + s.nz * (ms.side * (track.barrierOffset + ms.distExtra));
-          if (!isClearOfTrack(track, mx, mz, track.barrierOffset + 4)) return;
-          const mast = wrapGrounded(mastProto, true);
-          mast.scale.setScalar(1.18);
-          mast.position.set(mx, 0, mz);
-          // Aim floodlight rack inward toward the track
-          mast.rotation.y = Math.atan2(s.x - mx, s.z - mz);
-          mast.name = `FloodlightMast_${idx}`;
-          tuneMaterials(mast, maxAnisotropy, emissiveTags, true);
-          assetGroup.add(mast);
-        });
-      }
-
-      // 5c. Paddock Village directly behind the Pit Garage complex (team trucks, vans, gazebos, cabins)
-      const paddockItems: Array<{ node: string; x: number; z: number; yaw: number; scale: number }> = [
-        { node: 'Team_Truck_37', x: 58, z: -26, yaw: Math.PI / 2, scale: 1.35 },
-        { node: 'Team_Truck_38', x: 58, z: -42, yaw: Math.PI / 2, scale: 1.35 },
-        { node: 'Team_Truck_41', x: 58, z: -74, yaw: Math.PI / 2, scale: 1.35 },
-        { node: 'Team_Truck_43', x: 58, z: -90, yaw: Math.PI / 2, scale: 1.35 },
-        { node: 'Team_Van_39', x: 57, z: -56, yaw: Math.PI / 2, scale: 1.32 },
-        { node: 'Team_Van_40', x: 57, z: -64, yaw: Math.PI / 2, scale: 1.32 },
-        { node: 'Team_Van_42', x: 57, z: -104, yaw: Math.PI / 2, scale: 1.32 },
-        { node: 'Gazebo_44', x: 49, z: -32, yaw: 0, scale: 1.35 },
-        { node: 'Gazebo_45', x: 49, z: -48, yaw: 0.1, scale: 1.35 },
-        { node: 'Gazebo_46', x: 49, z: -62, yaw: -0.1, scale: 1.35 },
-        { node: 'Gazebo_47', x: 49, z: -78, yaw: 0, scale: 1.35 },
-        { node: 'Gazebo_48', x: 49, z: -94, yaw: 0.08, scale: 1.35 },
-        { node: 'Cabin_49', x: 68, z: -50, yaw: Math.PI / 2, scale: 1.45 },
-        { node: 'Cabin_50', x: 68, z: -86, yaw: Math.PI / 2, scale: 1.45 },
-      ];
-      for (const item of paddockItems) {
-        if (!isClearOfTrack(track, item.x, item.z, track.barrierOffset + 6)) continue;
-        const src = findNode(fullScene, item.node);
-        if (!src) continue;
-        const obj = wrapGrounded(src, true);
-        obj.scale.setScalar(item.scale);
-        obj.position.set(item.x, 0, item.z);
-        obj.rotation.y = item.yaw;
-        tuneMaterials(obj, maxAnisotropy, emissiveTags, true);
-        assetGroup.add(obj);
-      }
-
-      // 5d. Extra tire stacks flanking the paddock entrance & garages
-      const tyreNames = ['Tyres_31', 'Tyres_32', 'Tyres_33', 'Tyres_34', 'Tyres_35', 'Tyres_36'];
-      tyreNames.forEach((name, idx) => {
-        const src = findNode(fullScene, name);
-        if (!src) return;
-        const obj = wrapGrounded(src, true);
-        obj.scale.setScalar(1.3);
-        obj.position.set(45.5 + (idx % 2) * 1.6, 0, -24 - idx * 14);
-        obj.rotation.y = idx * 0.7;
-        tuneMaterials(obj, maxAnisotropy, emissiveTags, false);
-        assetGroup.add(obj);
-      });
-    }
-
-    // Hide the boxy procedural fallback structures once real GLB hero assets are mounted!
     if (mountedAnyHero) {
       fallbackGroup.visible = false;
     }
 
     applyTheme(currentTheme);
 
-    // Populate real 3D spectators onto the newly mounted grandstands, pit balconies & start straight!
     void spectators.loadAndPopulate({
       grandstandWrappers,
       pitBlockWrappers,
       tracksideGroup: assetGroup,
     });
+  };
+
+  const mountBiomeLandmarks = async () => {
+    if (circuitId === 'desert-canyon') {
+      const [archRes, cliffRes, bayRes] = await Promise.allSettled([
+        loadCachedGlb(`${THEME_ASSET_BASE}red-rock-arch.glb`),
+        loadCachedGlb(`${THEME_ASSET_BASE}canyon-wall-section.glb`),
+        loadCachedGlb(`${THEME_ASSET_BASE}rally-service-bay.glb`),
+      ]);
+      if (disposed) return;
+
+      // Towering Red Rock Arches spanning dramatically right over straights!
+      if (archRes.status === 'fulfilled') {
+        for (const ratio of [0.052, 0.14, 0.44, 0.78]) {
+          const s = track.samples[Math.floor(track.samples.length * ratio)];
+          const arch = wrapGrounded(archRes.value, true);
+          // Native arch span 32m x 9.3m -> scale 1.75 spans 56m wide x 16.3m tall cleanly clear of 21m road!
+          arch.scale.set(1.75, 1.85, 1.45);
+          arch.position.set(s.x, 0, s.z);
+          arch.rotation.y = headingToAngle(s.tx, s.tz);
+          tuneMaterials(arch, maxAnisotropy, emissiveTags, true);
+          assetGroup.add(arch);
+        }
+      }
+
+      // Massive Sandstone Canyon Walls flanking the start skyline & sweeping desert corners
+      if (cliffRes.status === 'fulfilled') {
+        const heroCliffs: Array<[number, number, number, number]> = [
+          [-64, -108, 2.25, 0.35],
+          [-84, -195, 2.6, 0.2],
+        ];
+        for (const [cx, cz, sc, yaw] of heroCliffs) {
+          if (!isClearOfTrack(track, cx, cz, track.barrierOffset + 14)) continue;
+          const cliff = wrapGrounded(cliffRes.value, true);
+          cliff.scale.setScalar(sc);
+          cliff.position.set(cx, 0, cz);
+          cliff.rotation.y = yaw;
+          tuneMaterials(cliff, maxAnisotropy, emissiveTags, true);
+          assetGroup.add(cliff);
+        }
+        const cliffSpots: Array<{ ratio: number; side: -1 | 1; scale: number }> = [
+          { ratio: 0.04, side: 1, scale: 1.65 },
+          { ratio: 0.17, side: -1, scale: 1.9 },
+          { ratio: 0.25, side: 1, scale: 2.1 },
+          { ratio: 0.34, side: -1, scale: 1.85 },
+          { ratio: 0.52, side: 1, scale: 2.0 },
+          { ratio: 0.62, side: -1, scale: 1.8 },
+          { ratio: 0.70, side: 1, scale: 1.9 },
+          { ratio: 0.86, side: -1, scale: 1.75 },
+        ];
+        for (const cs of cliffSpots) {
+          placeAlongTrack({
+            source: cliffRes.value,
+            track,
+            ratio: cs.ratio,
+            side: cs.side,
+            extraDist: 34,
+            scale: cs.scale,
+            minTrackClearance: track.barrierOffset + 16,
+            maxAnisotropy,
+            emissiveTags,
+            target: assetGroup,
+          });
+        }
+      }
+
+      // Rally Service Bays lining the right paddock straight
+      if (bayRes.status === 'fulfilled') {
+        for (const gz of [-24, -48, -72, -96]) {
+          const bay = wrapGrounded(bayRes.value, true);
+          bay.scale.setScalar(1.45);
+          bay.position.set(32, 0, gz);
+          bay.rotation.y = -Math.PI / 2;
+          tuneMaterials(bay, maxAnisotropy, emissiveTags, true);
+          assetGroup.add(bay);
+        }
+      }
+    } else if (circuitId === 'drift-docks') {
+      const [contRes, quayRes, chicRes, bridgeRes] = await Promise.allSettled([
+        loadCachedGlb(`${THEME_ASSET_BASE}container-stack-block.glb`),
+        loadCachedGlb(`${THEME_ASSET_BASE}harbour-quay-edge.glb`),
+        loadCachedGlb(`${THEME_ASSET_BASE}jersey-barrier-chicane.glb`),
+        loadCachedGlb(`${THEME_ASSET_BASE}cable-stayed-bridge.glb`),
+      ]);
+      if (disposed) return;
+
+      // Iconic Cable-Stayed Harbour Suspension Bridge framing the main straight & title skyline!
+      if (bridgeRes.status === 'fulfilled') {
+        const bridge = wrapGrounded(bridgeRes.value, true);
+        bridge.scale.setScalar(2.45);
+        bridge.position.set(-72, 0, -295);
+        bridge.rotation.y = 0.24;
+        tuneMaterials(bridge, maxAnisotropy, emissiveTags, false);
+        assetGroup.add(bridge);
+      }
+
+      // Colorful Shipping Container Stacks lining the start skyline, dockside corners & paddock
+      if (contRes.status === 'fulfilled') {
+        const heroContainers: Array<[number, number, number, number]> = [
+          [-34, -96, 1.35, Math.PI / 2],
+          [-46, -138, 1.45, Math.PI / 2],
+          [34, -26, 1.15, Math.PI / 2],
+          [34, -68, 1.15, Math.PI / 2],
+          [34, -110, 1.15, Math.PI / 2],
+        ];
+        for (const [cx, cz, sc, yaw] of heroContainers) {
+          const c = wrapGrounded(contRes.value, true);
+          c.scale.set(sc, sc * 2.0, sc);
+          c.position.set(cx, 0, cz);
+          c.rotation.y = yaw;
+          tuneMaterials(c, maxAnisotropy, emissiveTags, true);
+          assetGroup.add(c);
+        }
+        const dockRatios = [0.16, 0.24, 0.34, 0.45, 0.58, 0.68, 0.78, 0.88];
+        dockRatios.forEach((ratio, idx) => {
+          placeAlongTrack({
+            source: contRes.value,
+            track,
+            ratio,
+            side: idx % 2 === 0 ? -1 : 1,
+            extraDist: 16,
+            scale: 1.25,
+            yawOffset: Math.PI / 2,
+            minTrackClearance: track.barrierOffset + 10,
+            maxAnisotropy,
+            emissiveTags,
+            target: assetGroup,
+          });
+        });
+      }
+
+      // Harbour Quay Walls & Concrete Jersey Chicanes outside track apron
+      if (quayRes.status === 'fulfilled') {
+        for (const ratio of [0.20, 0.40, 0.62, 0.82]) {
+          placeAlongTrack({
+            source: quayRes.value,
+            track,
+            ratio,
+            side: -1,
+            extraDist: 22,
+            scale: 1.5,
+            minTrackClearance: track.barrierOffset + 10,
+            maxAnisotropy,
+            emissiveTags,
+            target: assetGroup,
+          });
+        }
+      }
+
+      if (chicRes.status === 'fulfilled') {
+        for (const ratio of [0.12, 0.50, 0.74]) {
+          placeAlongTrack({
+            source: chicRes.value,
+            track,
+            ratio,
+            side: 1,
+            extraDist: 10,
+            scale: 1.1,
+            minTrackClearance: track.barrierOffset + 5,
+            maxAnisotropy,
+            emissiveTags,
+            castShadow: false,
+            target: assetGroup,
+          });
+        }
+      }
+    } else if (circuitId === 'kyoto-alpine') {
+      const [mtnRes, pagodaRes, gateRes, mapleRes, pineRes] = await Promise.allSettled([
+        loadCachedGlb(`${THEME_ASSET_BASE}snow-capped-mountain.glb`),
+        loadCachedGlb(`${THEME_ASSET_BASE}five-story-pagoda.glb`),
+        loadCachedGlb(`${THEME_ASSET_BASE}temple-gate.glb`),
+        loadCachedGlb(`${THEME_ASSET_BASE}autumn-maple.glb`),
+        loadCachedGlb(`${THEME_ASSET_BASE}pine-tree.glb`),
+      ]);
+      if (disposed) return;
+
+      // Majestic Snow-Capped Mount Fuji backdrop towering ahead of the start straight & title skyline!
+      if (mtnRes.status === 'fulfilled') {
+        const fuji = wrapGrounded(mtnRes.value, true);
+        fuji.scale.set(1.5, 1.85, 1.5);
+        fuji.position.set(-155, -2, -370);
+        tuneMaterials(fuji, maxAnisotropy, emissiveTags, false);
+        assetGroup.add(fuji);
+      }
+
+      // Traditional Five-Story Japanese Pagodas overlooking the start straight & mountain hairpins
+      if (pagodaRes.status === 'fulfilled') {
+        const pagodaCoords: Array<[number, number, number]> = [
+          [-44, -96, 1.85],
+          [38, -56, 1.55],
+          [-105, -240, 1.7],
+          [-125, 85, 1.6],
+        ];
+        for (const [px, pz, sc] of pagodaCoords) {
+          if (!isClearOfTrack(track, px, pz, track.barrierOffset + 10)) continue;
+          const p = wrapGrounded(pagodaRes.value, true);
+          p.scale.setScalar(sc);
+          p.position.set(px, 0, pz);
+          tuneMaterials(p, maxAnisotropy, emissiveTags, true);
+          assetGroup.add(p);
+        }
+      }
+
+      // Vermilion Japanese Temple Gates along the trackside
+      if (gateRes.status === 'fulfilled') {
+        const gateSpots: Array<{ ratio: number; side: -1 | 1 }> = [
+          { ratio: 0.04, side: 1 },
+          { ratio: 0.065, side: -1 },
+          { ratio: 0.22, side: -1 },
+          { ratio: 0.48, side: 1 },
+          { ratio: 0.76, side: -1 },
+        ];
+        for (const gs of gateSpots) {
+          placeAlongTrack({
+            source: gateRes.value,
+            track,
+            ratio: gs.ratio,
+            side: gs.side,
+            extraDist: 14,
+            scale: 1.4,
+            minTrackClearance: track.barrierOffset + 8,
+            maxAnisotropy,
+            emissiveTags,
+            target: assetGroup,
+          });
+        }
+      }
+
+      // Real 3D Autumn Maples & Alpine Pines lining the touge corners
+      if (mapleRes.status === 'fulfilled') {
+        for (let i = 0; i < 18; i++) {
+          placeAlongTrack({
+            source: mapleRes.value,
+            track,
+            ratio: (i + 0.35) / 18,
+            side: i % 2 === 0 ? 1 : -1,
+            extraDist: 10 + (i % 3) * 6,
+            scale: 1.3 + (i % 3) * 0.25,
+            minTrackClearance: track.barrierOffset + 6,
+            maxAnisotropy,
+            emissiveTags,
+            castShadow: !isSoftwareGl,
+            target: assetGroup,
+          });
+        }
+      }
+
+      if (pineRes.status === 'fulfilled') {
+        for (let i = 0; i < 16; i++) {
+          placeAlongTrack({
+            source: pineRes.value,
+            track,
+            ratio: (i + 0.72) / 16,
+            side: i % 2 === 0 ? -1 : 1,
+            extraDist: 16 + (i % 3) * 7,
+            scale: 1.2 + (i % 3) * 0.22,
+            minTrackClearance: track.barrierOffset + 8,
+            maxAnisotropy,
+            emissiveTags,
+            castShadow: false,
+            target: assetGroup,
+          });
+        }
+      }
+    } else if (circuitId === 'monaco-skyline') {
+      const [glassRes, needleRes, hotelRes, screenRes, palmRes] = await Promise.allSettled([
+        loadCachedGlb(`${THEME_ASSET_BASE}glass-office-tower.glb`),
+        loadCachedGlb(`${THEME_ASSET_BASE}needle-tower.glb`),
+        loadCachedGlb(`${THEME_ASSET_BASE}hotel-tower.glb`),
+        loadCachedGlb(`${THEME_ASSET_BASE}stadium-video-screen.glb`),
+        loadCachedGlb(`${THEME_ASSET_BASE}fan-palm.glb`),
+      ]);
+      if (disposed) return;
+
+      // Towering Metropolitan Skyscrapers framing the skyline around the luxury street circuit
+      const towers: Array<{
+        res: PromiseSettledResult<THREE.Group>;
+        x: number;
+        z: number;
+        scale: number;
+        yaw: number;
+      }> = [
+        { res: needleRes, x: 115, z: -225, scale: 0.92, yaw: 0.3 },
+        { res: glassRes, x: 75, z: -90, scale: 0.95, yaw: -Math.PI / 2 },
+        { res: hotelRes, x: 78, z: -32, scale: 1.0, yaw: -Math.PI / 2 },
+        { res: glassRes, x: -72, z: -165, scale: 1.05, yaw: 0.2 },
+        { res: hotelRes, x: -76, z: -85, scale: 0.92, yaw: Math.PI / 2 },
+        { res: glassRes, x: 145, z: -435, scale: 1.15, yaw: 0.1 },
+        { res: needleRes, x: 320, z: -200, scale: 0.85, yaw: 0.5 },
+        { res: hotelRes, x: 335, z: 35, scale: 0.95, yaw: -0.4 },
+        { res: glassRes, x: 140, z: 255, scale: 1.0, yaw: 0.25 },
+        { res: hotelRes, x: -68, z: 120, scale: 0.88, yaw: 0.6 },
+      ];
+      for (const t of towers) {
+        if (t.res.status !== 'fulfilled') continue;
+        if (!isClearOfTrack(track, t.x, t.z, track.barrierOffset + 22)) continue;
+        const obj = wrapGrounded(t.res.value, true);
+        obj.scale.setScalar(t.scale);
+        obj.position.set(t.x, 0, t.z);
+        obj.rotation.y = t.yaw;
+        tuneMaterials(obj, maxAnisotropy, emissiveTags, false);
+        assetGroup.add(obj);
+      }
+
+      // Giant Trackside Stadium Video Jumbotrons
+      if (screenRes.status === 'fulfilled') {
+        const screenSpots: Array<{ ratio: number; side: -1 | 1 }> = [
+          { ratio: 0.04, side: 1 },
+          { ratio: 0.18, side: -1 },
+          { ratio: 0.44, side: 1 },
+          { ratio: 0.74, side: -1 },
+        ];
+        for (const ss of screenSpots) {
+          placeAlongTrack({
+            source: screenRes.value,
+            track,
+            ratio: ss.ratio,
+            side: ss.side,
+            extraDist: 10,
+            scale: 1.35,
+            minTrackClearance: track.barrierOffset + 6,
+            maxAnisotropy,
+            emissiveTags,
+            target: assetGroup,
+          });
+        }
+      }
+
+      // Coastal Luxury Fan Palms lining the Marina Bay Boulevard
+      if (palmRes.status === 'fulfilled') {
+        for (let i = 0; i < 20; i++) {
+          placeAlongTrack({
+            source: palmRes.value,
+            track,
+            ratio: (i + 0.15) / 20,
+            side: i % 2 === 0 ? 1 : -1,
+            extraDist: 6.5,
+            scale: 1.15 + (i % 3) * 0.15,
+            minTrackClearance: track.barrierOffset + 4,
+            maxAnisotropy,
+            emissiveTags,
+            castShadow: !isSoftwareGl,
+            target: assetGroup,
+          });
+        }
+      }
+    }
+
+    applyTheme(currentTheme);
+  };
+
+  void mountCommonStartLine(circuitId === 'apex-gp').then(() => {
+    if (!disposed && circuitId !== 'apex-gp') {
+      void mountBiomeLandmarks();
+    }
   });
 
   return {
@@ -466,7 +799,6 @@ export function loadCircuitGlbAssets(params: {
       assetGroup.traverse((obj) => {
         if ((obj as THREE.Mesh).isMesh) {
           const m = obj as THREE.Mesh;
-          m.geometry.dispose();
           if (Array.isArray(m.material)) m.material.forEach((mm) => mm.dispose());
           else m.material.dispose();
         }

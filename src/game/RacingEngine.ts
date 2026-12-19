@@ -4,6 +4,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { RacingAudio } from './audio';
+import { getLuxuryCarById, LUXURY_CARS } from './carCatalog';
 import { createSportsCar, type CarRig } from './carModel';
 import { buildCircuitEnvironment, type CircuitEnvironment } from './circuitScene';
 import { RaceEffectsPool } from './particles';
@@ -62,12 +63,15 @@ export class RacingEngine {
   private audio: RacingAudio;
   private currentEnvMap: THREE.Texture | null = null;
 
-  public readonly track: TrackData;
+  private onTrackChange?: (track: TrackData) => void;
+  public track: TrackData;
   private cars: CarState[] = [];
   private rigs: CarRig[] = [];
 
   private config: RaceConfig = {
-    playerColorId: CAR_COLORS[0].id,
+    playerCarId: LUXURY_CARS[0].id,
+    playerColorId: 'factory',
+    circuitId: 'apex-gp',
     totalLaps: 3,
     theme: 'sunset',
   };
@@ -117,9 +121,14 @@ export class RacingEngine {
   private lastTime = 0;
   private disposed = false;
 
-  constructor(container: HTMLElement, onHudUpdate: (snapshot: HudSnapshot) => void) {
+  constructor(
+    container: HTMLElement,
+    onHudUpdate: (snapshot: HudSnapshot) => void,
+    onTrackChange?: (track: TrackData) => void,
+  ) {
     this.container = container;
     this.onHudUpdate = onHudUpdate;
+    this.onTrackChange = onTrackChange;
     this.isSoftwareGl = detectSoftwareGl();
 
     // High-fidelity WebGLRenderer configuration (ACESFilmic + sRGB + PCFSoftShadowMap 2048)
@@ -150,10 +159,17 @@ export class RacingEngine {
     this.camera = new THREE.PerspectiveCamera(60, Math.max(0.1, w / Math.max(1, h)), 0.25, 1150);
 
     // Track, PBR procedural textures, circuit architecture, pooled effects, audio
-    this.track = buildTrackData();
+    this.track = buildTrackData(this.config.circuitId);
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.textures = createProceduralTextures(maxAniso);
-    this.circuit = buildCircuitEnvironment(this.scene, this.track, this.textures, this.isSoftwareGl, maxAniso);
+    this.circuit = buildCircuitEnvironment(
+      this.scene,
+      this.track,
+      this.textures,
+      this.isSoftwareGl,
+      maxAniso,
+      this.config.circuitId,
+    );
     this.effects = new RaceEffectsPool(this.scene, this.textures.softParticle);
     this.audio = new RacingAudio();
 
@@ -217,25 +233,56 @@ export class RacingEngine {
     }
   }
 
+  private resolvePlayerColors(): { hex: string; accentHex: string } {
+    const spec = getLuxuryCarById(this.config.playerCarId);
+    if (this.config.playerColorId === 'factory') {
+      return { hex: spec.defaultColorHex, accentHex: spec.defaultAccentHex };
+    }
+    const swatch = CAR_COLORS.find((c) => c.id === this.config.playerColorId);
+    if (swatch) {
+      return { hex: swatch.hex, accentHex: swatch.accentHex };
+    }
+    return { hex: spec.defaultColorHex, accentHex: spec.defaultAccentHex };
+  }
+
   private spawnRacers(): void {
     for (const r of this.rigs) {
+      r.dispose();
       this.scene.remove(r.root);
     }
     this.rigs = [];
     this.cars = [];
 
-    const playerColor = CAR_COLORS.find((c) => c.id === this.config.playerColorId) ?? CAR_COLORS[0];
+    const playerSpec = getLuxuryCarById(this.config.playerCarId);
+    const playerColors = this.resolvePlayerColors();
     const grid = spawnGridPositions(this.track, 6);
+    const maxAnisotropy = this.renderer.capabilities.getMaxAnisotropy();
 
-    const alternateColor = CAR_COLORS.find((c) => c.id !== this.config.playerColorId) ?? CAR_COLORS[0];
+    // Pick 5 varied luxury rival cars for the grid
+    const rivalPoolIds = ['car-053', 'car-017', 'car-005', 'car-002', 'car-037'];
+    const alternateColor = CAR_COLORS.find((c) => c.hex.toLowerCase() !== playerColors.hex.toLowerCase()) ?? CAR_COLORS[1];
+
     const roster = [
-      { id: 'player', name: 'ANDA', color: playerColor.hex, accent: playerColor.accentHex, isPlayer: true, skill: 1.0 },
-      ...AI_ROSTER.map((a) => ({
-        ...a,
-        color: a.color.toLowerCase() === playerColor.hex.toLowerCase() ? alternateColor.hex : a.color,
-        accent: a.color.toLowerCase() === playerColor.hex.toLowerCase() ? alternateColor.accentHex : a.accent,
-        isPlayer: false,
-      })),
+      {
+        id: 'player',
+        name: 'ANDA',
+        color: playerColors.hex,
+        accent: playerColors.accentHex,
+        isPlayer: true,
+        skill: 1.0,
+        spec: playerSpec,
+      },
+      ...AI_ROSTER.map((a, idx) => {
+        const aiSpec = getLuxuryCarById(rivalPoolIds[idx % rivalPoolIds.length]);
+        const sameColor = a.color.toLowerCase() === playerColors.hex.toLowerCase();
+        return {
+          ...a,
+          color: sameColor ? alternateColor.hex : a.color,
+          accent: sameColor ? alternateColor.accentHex : a.accent,
+          isPlayer: false,
+          spec: aiSpec,
+        };
+      }),
     ];
 
     roster.forEach((entry, idx) => {
@@ -247,6 +294,10 @@ export class RacingEngine {
         accent: entry.accent,
         isPlayer: entry.isPlayer,
         aiSkill: entry.skill,
+        topSpeedMult: entry.spec.topSpeedMult,
+        accelMult: entry.spec.accelMult,
+        handlingMult: entry.spec.handlingMult,
+        nitroMult: entry.spec.nitroMult,
         x: slot.x,
         z: slot.z,
         yaw: slot.yaw,
@@ -261,6 +312,10 @@ export class RacingEngine {
         textures: this.textures,
         isPlayer: entry.isPlayer,
         isSoftwareGl: this.isSoftwareGl,
+        modelKey: entry.spec.modelKey,
+        finish: entry.spec.finish,
+        rimFinish: entry.spec.rimFinish,
+        maxAnisotropy,
       });
       rig.root.position.set(car.x, 0, car.z);
       rig.root.rotation.y = car.yaw;
@@ -269,22 +324,58 @@ export class RacingEngine {
     });
   }
 
+  private rebuildCircuit(): void {
+    this.scene.remove(this.circuit.group);
+    this.circuit.dispose();
+
+    this.track = buildTrackData(this.config.circuitId);
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    this.circuit = buildCircuitEnvironment(
+      this.scene,
+      this.track,
+      this.textures,
+      this.isSoftwareGl,
+      maxAniso,
+      this.config.circuitId,
+    );
+    this.effects.clearAll();
+    this.spawnRacers();
+    this.applyThemeWithEnv();
+    this.updateCameraInstantForTitle();
+    this.onTrackChange?.(this.track);
+  }
+
   public setConfig(partial: Partial<RaceConfig>): void {
     const prevTheme = this.config.theme;
     const prevColor = this.config.playerColorId;
+    const prevCar = this.config.playerCarId;
+    const prevCircuit = this.config.circuitId;
     this.config = { ...this.config, ...partial };
 
-    if (partial.theme && partial.theme !== prevTheme) {
-      this.applyThemeWithEnv();
-    }
-    if (partial.playerColorId && partial.playerColorId !== prevColor) {
-      const colorObj = CAR_COLORS.find((c) => c.id === this.config.playerColorId) ?? CAR_COLORS[0];
-      const playerIdx = this.cars.findIndex((c) => c.isPlayer);
-      if (playerIdx >= 0) {
-        this.cars[playerIdx].color = colorObj.hex;
-        this.cars[playerIdx].accent = colorObj.accentHex;
-        this.rigs[playerIdx].setColor(colorObj.hex, colorObj.accentHex);
+    if (partial.circuitId && partial.circuitId !== prevCircuit) {
+      this.rebuildCircuit();
+    } else if (partial.playerCarId && partial.playerCarId !== prevCar) {
+      this.spawnRacers();
+      if (this.phase === 'title') {
+        this.updateCameraInstantForTitle();
       }
+    } else {
+      if (partial.theme && partial.theme !== prevTheme) {
+        this.applyThemeWithEnv();
+      }
+      if (partial.playerColorId && partial.playerColorId !== prevColor) {
+        const colors = this.resolvePlayerColors();
+        const playerIdx = this.cars.findIndex((c) => c.isPlayer);
+        if (playerIdx >= 0) {
+          this.cars[playerIdx].color = colors.hex;
+          this.cars[playerIdx].accent = colors.accentHex;
+          this.rigs[playerIdx].setColor(colors.hex, colors.accentHex);
+        }
+      }
+    }
+
+    if (partial.theme && partial.theme !== prevTheme && (partial.circuitId === prevCircuit || !partial.circuitId)) {
+      this.applyThemeWithEnv();
     }
     this.pushHudSnapshot();
   }

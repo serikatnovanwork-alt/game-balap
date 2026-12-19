@@ -16,6 +16,10 @@ export interface CarState {
   accent: string;
   isPlayer: boolean;
   aiSkill: number;
+  topSpeedMult: number;
+  accelMult: number;
+  handlingMult: number;
+  nitroMult: number;
   aiLaneOffset: number;
   aiTargetLaneOffset: number;
   aiLaneTimer: number;
@@ -98,6 +102,10 @@ export function createCarState(params: {
   accent: string;
   isPlayer: boolean;
   aiSkill?: number;
+  topSpeedMult?: number;
+  accelMult?: number;
+  handlingMult?: number;
+  nitroMult?: number;
   x: number;
   z: number;
   yaw: number;
@@ -111,6 +119,10 @@ export function createCarState(params: {
     accent: params.accent,
     isPlayer: params.isPlayer,
     aiSkill: params.aiSkill ?? 1.0,
+    topSpeedMult: params.topSpeedMult ?? 1.0,
+    accelMult: params.accelMult ?? 1.0,
+    handlingMult: params.handlingMult ?? 1.0,
+    nitroMult: params.nitroMult ?? 1.0,
     aiLaneOffset: params.laneOffset ?? 0,
     aiTargetLaneOffset: params.laneOffset ?? 0,
     aiLaneTimer: 2 + Math.random() * 4,
@@ -391,7 +403,12 @@ export function stepCarPhysics(
     car.nitro = Math.min(100, car.nitro + dt * 1.1);
   }
 
-  const maxSpeed = MAX_SPEED_MS * surf.topSpeedMult * (wantsNitro ? 1.16 : 1.0) * (car.isPlayer ? 1.0 : car.aiSkill);
+  const maxSpeed =
+    MAX_SPEED_MS *
+    car.topSpeedMult *
+    surf.topSpeedMult *
+    (wantsNitro ? 1.16 : 1.0) *
+    (car.isPlayer ? 1.0 : car.aiSkill);
 
   // Non-linear Simcade acceleration curve (strong low-end punch, tapering near top speed)
   car.braking = false;
@@ -404,9 +421,9 @@ export function stepCarPhysics(
       car.braking = true;
     } else {
       const speedNorm = Math.max(0, Math.min(1, forwardSpeed / maxSpeed));
-      const baseAccel = 28.5 * Math.pow(1 - speedNorm * 0.72, 1.15);
+      const baseAccel = 28.5 * car.accelMult * Math.pow(1 - speedNorm * 0.72, 1.15);
       const shiftPenalty = car.shiftTimer > 0 ? 0.55 : 1.0;
-      const nitroBonus = wantsNitro ? 15.5 : 0;
+      const nitroBonus = wantsNitro ? 15.5 * car.nitroMult : 0;
       longAccel = (baseAccel * shiftPenalty + nitroBonus) * (car.surface === 'grass' ? 0.72 : 1.0);
     }
   }
@@ -447,22 +464,18 @@ export function stepCarPhysics(
   const isInitiatingDrift = input.handbrake && absSpeed > 13 && Math.abs(steerInput) > 0.1;
   const driftSlip = Math.abs(lateralSpeed) > slipThreshold || isInitiatingDrift;
 
-  const turnRate = isInitiatingDrift
-    ? 2.85
-    : driftSlip
-      ? 2.35
-      : 1.92;
+  const turnRate =
+    (isInitiatingDrift ? 2.85 : driftSlip ? 2.35 : 1.92) *
+    (0.85 + car.handlingMult * 0.15);
 
   const targetAngVel = steerInput * turnRate * speedTurnFactor * reverseSign;
   car.angularVel += (targetAngVel - car.angularVel) * Math.min(1, dt * (isInitiatingDrift ? 9.5 : 8.0));
   car.yaw += car.angularVel * dt;
 
   // Lateral grip: handbrake cuts rear traction so tail swings smoothly
-  const latGrip = isInitiatingDrift
-    ? 1.55
-    : driftSlip
-      ? 2.8 * surf.grip
-      : 8.6 * surf.grip;
+  const latGrip =
+    (isInitiatingDrift ? 1.55 : driftSlip ? 2.8 * surf.grip : 8.6 * surf.grip) *
+    (0.82 + car.handlingMult * 0.18);
 
   lateralSpeed *= Math.exp(-latGrip * dt);
 

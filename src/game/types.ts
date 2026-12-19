@@ -91,8 +91,17 @@ export interface InputState {
   lookBack: boolean;
 }
 
+export type CircuitId =
+  | 'apex-gp'
+  | 'desert-canyon'
+  | 'drift-docks'
+  | 'kyoto-alpine'
+  | 'monaco-skyline';
+
 export interface RaceConfig {
-  playerColorId: string;
+  playerCarId: string;
+  playerColorId: string; // 'factory' or one of CAR_COLORS ids
+  circuitId: CircuitId;
   totalLaps: 3 | 5;
   theme: TimeTheme;
 }

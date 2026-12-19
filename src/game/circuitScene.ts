@@ -1,9 +1,10 @@
 import * as THREE from 'three';
+import { loadCircuitGlbAssets } from './circuitAssets';
+import { getCircuitById } from './circuits';
 import type { ProceduralTextures } from './textures';
 import { createSkyTexture } from './textures';
 import { headingToAngle } from './trackMath';
-import type { TimeTheme, TrackData } from './types';
-import { loadCircuitGlbAssets } from './circuitAssets';
+import type { CircuitId, TimeTheme, TrackData } from './types';
 
 export interface CircuitEnvironment {
   group: THREE.Group;
@@ -228,7 +229,9 @@ export function buildCircuitEnvironment(
   textures: ProceduralTextures,
   isSoftwareGl: boolean,
   maxAnisotropy = 4,
+  circuitId: CircuitId = 'apex-gp',
 ): CircuitEnvironment {
+  const biome = getCircuitById(circuitId).biome;
   const group = new THREE.Group();
   scene.add(group);
   // Holds procedural hero structures as instant fallback until local GLB assets load
@@ -306,7 +309,7 @@ export function buildCircuitEnvironment(
     map: textures.gravelMap,
     bumpMap: textures.gravelBump,
     bumpScale: 0.18,
-    color: 0xd0c9bc,
+    color: biome.runoffHex,
     roughness: 0.98,
     metalness: 0.0,
   });
@@ -953,7 +956,7 @@ export function buildCircuitEnvironment(
     }
   }
 
-  if (treeCoords.length > 0) {
+  if (!biome.hideProceduralTrees && treeCoords.length > 0) {
     // Tapered organic bark trunk
     const trunkGeo = new THREE.CylinderGeometry(0.18, 0.42, 4.4, 7);
     const trunkMat = new THREE.MeshStandardMaterial({
@@ -1013,15 +1016,15 @@ export function buildCircuitEnvironment(
 
   // 15. Two-Layer FBM Atmospheric Mountain Ranges (near hills + distant misty peaks)
   const nearMtnGeo = buildFbmMountainRing({
-    rInner: 295,
-    rOuter: 540,
+    rInner: 335,
+    rOuter: 560,
     baseHeight: 14,
     peakHeight: 82,
     freqScale: 4.1,
     phaseOffset: 0.4,
-    cLow: 0x223320,
-    cMid: 0x3b414a,
-    cHigh: 0x57616f,
+    cLow: biome.mountainLowHex,
+    cMid: biome.mountainMidHex,
+    cHigh: biome.mountainHighHex,
   });
   const nearMtnMesh = new THREE.Mesh(
     nearMtnGeo,
@@ -1030,15 +1033,15 @@ export function buildCircuitEnvironment(
   group.add(nearMtnMesh);
 
   const farMtnGeo = buildFbmMountainRing({
-    rInner: 500,
-    rOuter: 810,
+    rInner: 520,
+    rOuter: 820,
     baseHeight: 38,
     peakHeight: 148,
     freqScale: 2.9,
     phaseOffset: 2.1,
-    cLow: 0x353c48,
-    cMid: 0x4f5b6b,
-    cHigh: 0x7b8899,
+    cLow: biome.mountainMidHex,
+    cMid: biome.mountainHighHex,
+    cHigh: biome.mountainHighHex,
   });
   const farMtnMesh = new THREE.Mesh(
     farMtnGeo,
@@ -1046,7 +1049,7 @@ export function buildCircuitEnvironment(
   );
   group.add(farMtnMesh);
 
-  // 16. Outdoor Lighting Rig + Showroom Fill Light (active on Main Menu!)
+  // 16. Outdoor Lighting Rig + Showroom Fill Light (mounted on group for clean disposal on circuit switch!)
   const sunLight = new THREE.DirectionalLight(0xffb57a, 2.2);
   sunLight.position.set(160, 82, -190);
   sunLight.castShadow = !isSoftwareGl;
@@ -1060,27 +1063,28 @@ export function buildCircuitEnvironment(
   sunLight.shadow.camera.bottom = -d;
   sunLight.shadow.bias = -0.0005;
   sunLight.shadow.normalBias = 0.04;
-  scene.add(sunLight);
-  scene.add(sunLight.target);
+  group.add(sunLight);
+  group.add(sunLight.target);
 
   const hemiLight = new THREE.HemisphereLight(0xffc99e, 0x2d3240, 0.8);
-  scene.add(hemiLight);
+  group.add(hemiLight);
 
   const rimLight = new THREE.DirectionalLight(0xffd6a5, 0.65);
   rimLight.position.set(-140, 60, 140);
-  scene.add(rimLight);
+  group.add(rimLight);
 
   // Soft showroom fill light highlighting curves/wheels/interior on Main Menu orbit
   const showroomFillLight = new THREE.DirectionalLight(0xdceaff, 0.8);
   showroomFillLight.position.set(14, 10, 18);
-  scene.add(showroomFillLight);
-  scene.add(showroomFillLight.target);
+  group.add(showroomFillLight);
+  group.add(showroomFillLight.target);
 
-  // Load locally downloaded real 3D circuit GLB models (gantry, grandstands, pit garages, control tower, paddock village, marshal posts, floodlights)
+  // Load locally downloaded real 3D circuit GLB models for the selected circuit
   const glbAssets = loadCircuitGlbAssets({
     sceneGroup: group,
     fallbackGroup,
     track,
+    circuitId,
     maxAnisotropy,
     isSoftwareGl,
     initialTheme: 'sunset',
@@ -1117,7 +1121,7 @@ export function buildCircuitEnvironment(
       bayMat.emissiveIntensity = 0.28;
       ledBoardMats.forEach((m) => (m.emissiveIntensity = 0.22));
       lampLights.forEach((l) => (l.intensity = 20));
-      groundMat.color.setHex(0xdcc7a4);
+      groundMat.color.setHex(biome.groundSunsetHex);
     } else if (theme === 'day') {
       targetScene.fog = new THREE.FogExp2(0xb8dcf5, 0.00125);
       sunLight.color.setHex(0xfff4df);
@@ -1141,7 +1145,7 @@ export function buildCircuitEnvironment(
       bayMat.emissiveIntensity = 0.1;
       ledBoardMats.forEach((m) => (m.emissiveIntensity = 0.08));
       lampLights.forEach((l) => (l.intensity = 0));
-      groundMat.color.setHex(0xffffff);
+      groundMat.color.setHex(biome.groundDayHex);
     } else {
       targetScene.fog = new THREE.FogExp2(0x060b18, 0.0028);
       sunLight.color.setHex(0x5b7fc4);
@@ -1166,7 +1170,7 @@ export function buildCircuitEnvironment(
       // MAX 0.35 emissiveIntensity on sponsor boards so crisp & readable at night without glare!
       ledBoardMats.forEach((m) => (m.emissiveIntensity = 0.35));
       lampLights.forEach((l) => (l.intensity = 125));
-      groundMat.color.setHex(0x435249);
+      groundMat.color.setHex(biome.groundNightHex);
     }
 
     nightStars.visible = theme === 'night';
@@ -1203,6 +1207,7 @@ export function buildCircuitEnvironment(
     setShowroomMode,
     update: (dt: number, timeSec: number) => glbAssets.update(dt, timeSec),
     dispose: () => {
+      group.remove(glbAssets.group);
       glbAssets.dispose();
       Object.values(skyTexCache).forEach((t) => t?.dispose());
       group.traverse((obj) => {

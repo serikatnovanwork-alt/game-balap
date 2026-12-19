@@ -1,4 +1,11 @@
 import * as THREE from 'three';
+import {
+  instantiateGlbCar,
+  type CarModelKey,
+  type LoadedGlbCarInstance,
+  type PaintFinish,
+  type RimFinish,
+} from './carAssets';
 import type { ProceduralTextures } from './textures';
 
 export interface CarRig {
@@ -22,6 +29,7 @@ export interface CarRig {
   rearWheelOffsets: [THREE.Vector3, THREE.Vector3];
   exhaustOffsets: [THREE.Vector3, THREE.Vector3];
   setColor: (hex: string, accentHex?: string) => void;
+  dispose: () => void;
   updateVisuals: (params: {
     steerAngle: number;
     wheelSpin: number;
@@ -250,6 +258,10 @@ export function createSportsCar(params: {
   textures: ProceduralTextures;
   isPlayer: boolean;
   isSoftwareGl: boolean;
+  modelKey?: CarModelKey;
+  finish?: PaintFinish;
+  rimFinish?: RimFinish;
+  maxAnisotropy?: number;
 }): CarRig {
   const { textures } = params;
   const root = new THREE.Group();
@@ -974,6 +986,74 @@ export function createSportsCar(params: {
     new THREE.Vector3(1.04, 0.08, 1.26),
   ];
 
+  // Track procedural geometry so we can swap cleanly once the real 3D GLB car loads
+  const keepOnBodyGroup = new Set<THREE.Object3D>([
+    ...exhaustFlames,
+    ...exhaustCoreFlames,
+    ...headlightSpots,
+    ...headlightSpots.map((s) => s.target),
+    ...(brakeGlowLight ? [brakeGlowLight] : []),
+    ...(nitroGlowLight ? [nitroGlowLight] : []),
+  ]);
+  const proceduralBodyNodes = bodyGroup.children.filter((c) => !keepOnBodyGroup.has(c));
+  const proceduralWheelNodes: THREE.Object3D[] = [
+    frontLeftPivot,
+    frontRightPivot,
+    rlGroup,
+    rrGroup,
+  ];
+
+  let glbInstance: LoadedGlbCarInstance | null = null;
+  let disposed = false;
+  let currentHex = params.color;
+  let currentAccentHex = params.accent;
+  const steerTmpQuat = new THREE.Quaternion();
+  const steerAxisZ = new THREE.Vector3(0, 0, 1);
+  const steerAxisY = new THREE.Vector3(0, 1, 0);
+
+  if (params.modelKey) {
+    void instantiateGlbCar({
+      modelKey: params.modelKey,
+      color: params.color,
+      accent: params.accent,
+      finish: params.finish,
+      rimFinish: params.rimFinish,
+      isPlayer: params.isPlayer,
+      maxAnisotropy: params.maxAnisotropy,
+    })
+      .then((instance) => {
+        if (disposed) return;
+        glbInstance = instance;
+
+        for (const n of proceduralBodyNodes) n.visible = false;
+        for (const n of proceduralWheelNodes) n.visible = false;
+
+        bodyGroup.add(instance.bodyRoot);
+        root.add(instance.wheelsRoot);
+
+        // Apply latest selected paint colors (in case player switched color while loading)
+        for (const m of instance.paintMaterials) {
+          m.color.set(currentHex);
+        }
+        for (const m of instance.accentMaterials) {
+          m.color.set(currentAccentHex);
+        }
+
+        // Align exhaust flames & rear wheel skid/smoke emitters to the loaded car's real geometry
+        exhaustOffsets[0].copy(instance.exhaustOffsets[0]);
+        exhaustOffsets[1].copy(instance.exhaustOffsets[1]);
+        for (let i = 0; i < exhaustFlames.length; i++) {
+          exhaustFlames[i].position.copy(exhaustOffsets[i]);
+          exhaustCoreFlames[i].position.copy(exhaustOffsets[i]);
+        }
+        rearWheelOffsets[0].copy(instance.rearWheelOffsets[0]);
+        rearWheelOffsets[1].copy(instance.rearWheelOffsets[1]);
+      })
+      .catch((err) => {
+        console.warn(`Failed to load 3D car GLB (${params.modelKey}), using procedural fallback:`, err);
+      });
+  }
+
   return {
     root,
     bodyGroup,
@@ -994,9 +1074,24 @@ export function createSportsCar(params: {
     exhaustCoreFlames,
     rearWheelOffsets,
     exhaustOffsets,
+    dispose() {
+      disposed = true;
+    },
     setColor(hex: string, accentHex?: string) {
+      currentHex = hex;
+      if (accentHex) currentAccentHex = accentHex;
       paintMat.color.set(hex);
       if (accentHex) accentMat.color.set(accentHex);
+      if (glbInstance) {
+        for (const m of glbInstance.paintMaterials) {
+          m.color.set(hex);
+        }
+        if (accentHex) {
+          for (const m of glbInstance.accentMaterials) {
+            m.color.set(accentHex);
+          }
+        }
+      }
     },
     updateVisuals({
       steerAngle,
@@ -1011,23 +1106,54 @@ export function createSportsCar(params: {
       isSunset,
       timeSec,
     }) {
-      frontLeftPivot.rotation.y = steerAngle;
-      frontRightPivot.rotation.y = steerAngle;
-
-      for (const w of wheelsSpin) {
-        w.rotation.x = -wheelSpin;
+      if (glbInstance) {
+        glbInstance.frontLeftPivot.rotation.y = steerAngle;
+        glbInstance.frontRightPivot.rotation.y = steerAngle;
+        for (const w of glbInstance.wheelsSpin) {
+          w.rotation.x = -wheelSpin;
+        }
+        if (glbInstance.steeringWheel && glbInstance.steeringWheelBaseQuat) {
+          steerTmpQuat.setFromAxisAngle(
+            glbInstance.steeringSpinAxis === 'y' ? steerAxisY : steerAxisZ,
+            steerAngle * 2.2,
+          );
+          glbInstance.steeringWheel.quaternion
+            .copy(glbInstance.steeringWheelBaseQuat)
+            .multiply(steerTmpQuat);
+        }
+      } else {
+        frontLeftPivot.rotation.y = steerAngle;
+        frontRightPivot.rotation.y = steerAngle;
+        for (const w of wheelsSpin) {
+          w.rotation.x = -wheelSpin;
+        }
       }
 
       bodyGroup.rotation.z = bodyRoll;
       bodyGroup.rotation.x = bodyPitch;
 
       // Restrained glare-free clearcoat intensity per time of day
-      paintMat.envMapIntensity = isNight ? 1.45 : 1.1;
+      const targetEnvIntensity = isNight ? 1.45 : 1.15;
+      paintMat.envMapIntensity = targetEnvIntensity;
+      if (glbInstance) {
+        for (const m of glbInstance.paintMaterials) {
+          m.envMapIntensity = targetEnvIntensity;
+        }
+        for (const m of glbInstance.accentMaterials) {
+          m.envMapIntensity = isNight ? 1.3 : 1.05;
+        }
+      }
 
       // Headlights & Fresnel air-mist cone opacity (strictly subtle 0.07-0.11 at night!)
       const groundBeamOpacity = isNight ? 0.56 : isSunset ? (params.isPlayer ? 0.16 : 0.08) : 0.0;
       const mistOpacity = isNight ? 0.095 : isSunset ? (params.isPlayer ? 0.028 : 0.0) : 0.0;
-      headlightMat.emissiveIntensity = isNight ? 2.4 : isSunset ? 1.45 : 0.9;
+      const hlIntensity = isNight ? 2.4 : isSunset ? 1.45 : 0.9;
+      headlightMat.emissiveIntensity = hlIntensity;
+      if (glbInstance) {
+        for (const m of glbInstance.headlightMaterials) {
+          m.emissiveIntensity = hlIntensity;
+        }
+      }
       for (const c of headlightCones) {
         (c.material as THREE.MeshBasicMaterial).opacity = groundBeamOpacity;
         c.visible = groundBeamOpacity > 0.01;
@@ -1040,9 +1166,15 @@ export function createSportsCar(params: {
       }
 
       // Clean selective LED brake strip + sharp restrained reverse light bars (1.2 max!)
-      brakeLightMat.emissiveIntensity = braking ? 3.8 : isNight ? 1.65 : 1.05;
+      const brakeIntensity = braking ? 3.8 : isNight ? 1.65 : 1.05;
+      brakeLightMat.emissiveIntensity = brakeIntensity;
       thirdBrakeMat.emissiveIntensity = braking ? 3.4 : isNight ? 0.25 : 0.12;
       reverseLightMat.emissiveIntensity = reversing ? 1.2 : 0.0;
+      if (glbInstance) {
+        for (const m of glbInstance.brakeLightMaterials) {
+          m.emissiveIntensity = braking ? 3.6 : isNight ? 1.55 : 0.78;
+        }
+      }
 
       if (brakeGlowLight) {
         brakeGlowLight.intensity = braking

@@ -1,32 +1,10 @@
-import type { BrakeMarkerDef, SurfaceType, TrackData, TrackPointSample } from './types';
+import { getCircuitById } from './circuits';
+import type { BrakeMarkerDef, CircuitId, SurfaceType, TrackData, TrackPointSample } from './types';
 
 interface Vec2 {
   x: number;
   z: number;
 }
-
-// Hand-tuned closed circuit: long main straight (for top speed), heavy braking hairpin,
-// sweeping S-chicane, wide drift parabola, and fast final corner back onto main straight.
-// Going in order: heading +Z (Wait: let's start along -Z so straight goes north cleanly)
-const CONTROL_POINTS: Vec2[] = [
-  { x: 0, z: 0 },        // Start/Finish straight entry
-  { x: 0, z: -130 },     // Mid main straight
-  { x: 0, z: -260 },     // Heavy braking zone into Turn 1
-  { x: 42, z: -342 },    // Turn 1 apex (wide right sweeper)
-  { x: 145, z: -356 },   // Turn 2 exit
-  { x: 245, z: -320 },   // Fast back straight entry
-  { x: 295, z: -235 },   // Hairpin entry (Turn 3)
-  { x: 255, z: -168 },   // Hairpin apex (sharp right-back!)
-  { x: 175, z: -176 },   // Hairpin exit toward S-chicane
-  { x: 132, z: -120 },   // S-chicane left kink
-  { x: 170, z: -55 },    // S-chicane right kink
-  { x: 250, z: -10 },    // Entry to wide drift bowl
-  { x: 278, z: 95 },     // Drift bowl mid-apex
-  { x: 205, z: 182 },    // Drift bowl exit
-  { x: 92, z: 196 },     // Fast return curve
-  { x: 16, z: 138 },     // Final corner entry
-  { x: 0, z: 72 },       // Final straight alignment
-];
 
 function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
   const t2 = t * t;
@@ -46,8 +24,9 @@ export const BARRIER_OFFSET = 17.5; // outer guardrail distance from centerline
 export const NUM_SAMPLES = 420;
 export const CHECKPOINT_COUNT = 8;
 
-export function buildTrackData(): TrackData {
-  const nCtrl = CONTROL_POINTS.length;
+export function buildTrackData(circuitId: CircuitId = 'apex-gp'): TrackData {
+  const controlPoints = getCircuitById(circuitId).controlPoints;
+  const nCtrl = controlPoints.length;
   const rawPts: Vec2[] = [];
 
   for (let i = 0; i < NUM_SAMPLES; i++) {
@@ -55,10 +34,10 @@ export function buildTrackData(): TrackData {
     const seg = Math.floor(u) % nCtrl;
     const localT = u - Math.floor(u);
 
-    const p0 = CONTROL_POINTS[(seg - 1 + nCtrl) % nCtrl];
-    const p1 = CONTROL_POINTS[seg];
-    const p2 = CONTROL_POINTS[(seg + 1) % nCtrl];
-    const p3 = CONTROL_POINTS[(seg + 2) % nCtrl];
+    const p0 = controlPoints[(seg - 1 + nCtrl) % nCtrl];
+    const p1 = controlPoints[seg];
+    const p2 = controlPoints[(seg + 1) % nCtrl];
+    const p3 = controlPoints[(seg + 2) % nCtrl];
 
     rawPts.push({
       x: catmullRom(p0.x, p1.x, p2.x, p3.x, localT),

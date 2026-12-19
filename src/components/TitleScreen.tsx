@@ -1,4 +1,6 @@
-import { Play, Sparkles, Volume2, VolumeX } from 'lucide-react';
+import { Car, ChevronLeft, ChevronRight, MapPin, Play, Sparkles, Volume2, VolumeX } from 'lucide-react';
+import { getLuxuryCarById, LUXURY_CARS } from '../game/carCatalog';
+import { CIRCUITS, getCircuitById } from '../game/circuits';
 import { CAR_COLORS, type RaceConfig, type TimeTheme } from '../game/types';
 
 interface TitleScreenProps {
@@ -7,6 +9,7 @@ interface TitleScreenProps {
   onChangeConfig: (partial: Partial<RaceConfig>) => void;
   onStartRace: () => void;
   onToggleMute: () => void;
+  onOpenGarage: () => void;
   onOpenPitStudio: () => void;
 }
 
@@ -16,22 +19,48 @@ const THEMES: Array<{ id: TimeTheme; label: string }> = [
   { id: 'night', label: 'Malam' },
 ];
 
+const CIRCUIT_SHORT_LABELS: Record<string, string> = {
+  'apex-gp': 'Apex GP',
+  'desert-canyon': 'Red Rock',
+  'drift-docks': 'Drift Docks',
+  'kyoto-alpine': 'Kyoto Fuji',
+  'monaco-skyline': 'Marina Bay',
+};
+
 export function TitleScreen({
   config,
   muted,
   onChangeConfig,
   onStartRace,
   onToggleMute,
+  onOpenGarage,
   onOpenPitStudio,
 }: TitleScreenProps) {
+  const activeCar = getLuxuryCarById(config.playerCarId);
+  const activeCircuit = getCircuitById(config.circuitId);
+
+  const cycleCar = (delta: number) => {
+    const idx = LUXURY_CARS.findIndex((c) => c.id === activeCar.id);
+    const nextIdx = (idx + delta + LUXURY_CARS.length) % LUXURY_CARS.length;
+    onChangeConfig({
+      playerCarId: LUXURY_CARS[nextIdx].id,
+      playerColorId: 'factory',
+    });
+  };
+
+  const activeColorName =
+    config.playerColorId === 'factory'
+      ? 'Cat Pabrik'
+      : CAR_COLORS.find((c) => c.id === config.playerColorId)?.name ?? 'Cat Pabrik';
+
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-5 sm:p-8">
-      {/* Subtle directional gradient scrim only behind left/bottom text so the live 3D car & sunset shine unobstructed */}
+      {/* Subtle directional gradient scrim only behind left/bottom text so the live 3D car & circuit shine unobstructed */}
       <div
         className="pointer-events-none fixed inset-0 -z-10"
         style={{
           background:
-            'linear-gradient(105deg, rgba(8,11,18,0.82) 0%, rgba(8,11,18,0.44) 36%, rgba(8,11,18,0.0) 68%), linear-gradient(0deg, rgba(8,11,18,0.72) 0%, rgba(8,11,18,0.0) 24%)',
+            'linear-gradient(105deg, rgba(8,11,18,0.84) 0%, rgba(8,11,18,0.46) 38%, rgba(8,11,18,0.0) 68%), linear-gradient(0deg, rgba(8,11,18,0.72) 0%, rgba(8,11,18,0.0) 24%)',
         }}
       />
 
@@ -40,11 +69,10 @@ export function TitleScreen({
         <div className="max-w-md">
           <svg
             viewBox="0 0 380 86"
-            className="h-auto w-[260px] sm:w-[340px]"
+            className="h-auto w-[240px] sm:w-[320px]"
             aria-label="Apex Horizon"
             role="img"
           >
-            {/* Dynamic speed chevron emblem */}
             <path d="M6 68 L28 16 L46 16 L24 68 Z" fill="#ef4444" />
             <path d="M30 68 L52 16 L60 16 L38 68 Z" fill="#f59e0b" />
             <text
@@ -92,18 +120,118 @@ export function TitleScreen({
         </button>
       </div>
 
-      {/* Left-Third Compact Garage Controls & Start CTA (keeps center 3D car showcase clean) */}
-      <div className="flex flex-col gap-5 sm:max-w-[340px]">
-        <div className="pointer-events-auto flex flex-col gap-4 rounded-xl border border-white/12 bg-[#0c1018]/86 p-4 shadow-2xl">
-          {/* Paint Swatches */}
+      {/* Left-Third Compact Garage & Circuit Controls (keeps center 3D car showcase unobstructed) */}
+      <div className="flex flex-col gap-4 sm:max-w-[368px]">
+        <div className="pointer-events-auto flex flex-col gap-3.5 rounded-xl border border-white/12 bg-[#0c1018]/88 p-4 shadow-2xl">
+          {/* Active Luxury Car Picker + 100-Car Garage Button */}
           <div>
-            <div className="mb-2 flex items-center justify-between text-xs font-medium text-slate-300">
-              <span>Warna Mobil</span>
-              <span className="text-amber-300">
-                {CAR_COLORS.find((c) => c.id === config.playerColorId)?.name}
+            <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-slate-300">
+              <span className="flex items-center gap-1.5">
+                <Car className="h-3.5 w-3.5 text-amber-400" />
+                Mobil Mewah
+              </span>
+              <span className="font-display font-bold tabular-nums text-amber-300">
+                #{String(activeCar.number).padStart(3, '0')} / {LUXURY_CARS.length}
               </span>
             </div>
-            <div className="flex items-center gap-2.5">
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => cycleCar(-1)}
+                aria-label="Mobil sebelumnya"
+                className="flex h-10 w-8 shrink-0 items-center justify-center rounded-lg border border-white/12 bg-white/6 text-slate-200 transition-colors hover:border-amber-400/60 hover:text-amber-300"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                data-open-garage="true"
+                onClick={onOpenGarage}
+                className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border border-white/12 bg-white/[0.06] px-3 py-1.5 text-left transition-colors hover:border-amber-400/60 hover:bg-white/[0.1]"
+              >
+                <div className="min-w-0">
+                  <div className="truncate font-display text-sm font-bold text-white">
+                    {activeCar.brand} {activeCar.name}
+                  </div>
+                  <div className="truncate text-[11px] text-slate-400">
+                    {activeCar.category} · {activeCar.topSpeedKmh} km/j
+                  </div>
+                </div>
+                <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 font-display text-[11px] font-bold text-amber-300">
+                  Garasi
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => cycleCar(1)}
+                aria-label="Mobil berikutnya"
+                className="flex h-10 w-8 shrink-0 items-center justify-center rounded-lg border border-white/12 bg-white/6 text-slate-200 transition-colors hover:border-amber-400/60 hover:text-amber-300"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* 5 Switchable 3D Circuits */}
+          <div>
+            <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-slate-300">
+              <span className="flex items-center gap-1.5">
+                <MapPin className="h-3.5 w-3.5 text-amber-400" />
+                Sirkuit ({CIRCUITS.length})
+              </span>
+              <span className="truncate pl-2 text-[11px] text-amber-300">{activeCircuit.location}</span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {CIRCUITS.map((c) => {
+                const active = config.circuitId === c.id;
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    data-circuit-id={c.id}
+                    onClick={() => onChangeConfig({ circuitId: c.id })}
+                    aria-pressed={active}
+                    className={`rounded-md px-2 py-1.5 text-xs font-semibold transition-colors truncate ${
+                      active
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'bg-white/8 text-slate-200 hover:bg-white/14'
+                    }`}
+                  >
+                    {CIRCUIT_SHORT_LABELS[c.id] ?? c.name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Paint Swatches (Factory + 6 Custom Paints) */}
+          <div>
+            <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-slate-300">
+              <span>Warna Cat</span>
+              <span className="text-amber-300">{activeColorName}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onChangeConfig({ playerColorId: 'factory' })}
+                aria-label="Pilih warna asli pabrik"
+                aria-pressed={config.playerColorId === 'factory'}
+                title="Warna Asli Pabrik"
+                className={`relative h-7 w-7 rounded-full border-2 transition-transform ${
+                  config.playerColorId === 'factory'
+                    ? 'scale-110 border-white ring-2 ring-amber-400'
+                    : 'border-white/30 hover:scale-105'
+                }`}
+                style={{ backgroundColor: activeCar.defaultColorHex }}
+              >
+                <span className="absolute inset-0 flex items-center justify-center text-[9px] font-bold text-white drop-shadow">
+                  OE
+                </span>
+              </button>
+
               {CAR_COLORS.map((c) => {
                 const active = config.playerColorId === c.id;
                 return (
@@ -113,8 +241,10 @@ export function TitleScreen({
                     onClick={() => onChangeConfig({ playerColorId: c.id })}
                     aria-label={`Pilih warna ${c.swatchLabel}`}
                     aria-pressed={active}
-                    className={`h-8 w-8 rounded-full border-2 transition-transform ${
-                      active ? 'scale-110 border-white ring-2 ring-amber-400' : 'border-white/25 hover:scale-105'
+                    className={`h-7 w-7 rounded-full border-2 transition-transform ${
+                      active
+                        ? 'scale-110 border-white ring-2 ring-amber-400'
+                        : 'border-white/25 hover:scale-105'
                     }`}
                     style={{ backgroundColor: c.hex }}
                   />
@@ -171,7 +301,7 @@ export function TitleScreen({
           </div>
 
           {/* Primary Action CTA + Secondary AI Pit Studio */}
-          <div className="flex items-center gap-2 pt-1">
+          <div className="flex items-center gap-2 pt-0.5">
             <button
               type="button"
               data-start="true"

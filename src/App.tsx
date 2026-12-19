@@ -4,33 +4,44 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
+import { GarageModal } from './components/GarageModal';
 import { FinishModal, PauseModal } from './components/Modals';
 import { PitStudioDrawer } from './components/PitStudioDrawer';
 import { RaceHUD } from './components/RaceHUD';
 import { TitleScreen } from './components/TitleScreen';
+import { LUXURY_CARS } from './game/carCatalog';
 import { RacingEngine } from './game/RacingEngine';
-import { CAR_COLORS, type HudSnapshot, type RaceConfig, type TrackData } from './game/types';
+import { type HudSnapshot, type RaceConfig, type TrackData } from './game/types';
 
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<RacingEngine | null>(null);
 
   const [config, setConfig] = useState<RaceConfig>({
-    playerColorId: CAR_COLORS[0].id,
+    playerCarId: LUXURY_CARS[0].id,
+    playerColorId: 'factory',
+    circuitId: 'apex-gp',
     totalLaps: 3,
     theme: 'sunset',
   });
   const [hud, setHud] = useState<HudSnapshot | null>(null);
   const [trackData, setTrackData] = useState<TrackData | null>(null);
+  const [garageOpen, setGarageOpen] = useState(false);
   const [pitStudioOpen, setPitStudioOpen] = useState(false);
 
   useEffect(() => {
     const el = mountRef.current;
     if (!el) return;
 
-    const engine = new RacingEngine(el, (snapshot) => {
-      setHud(snapshot);
-    });
+    const engine = new RacingEngine(
+      el,
+      (snapshot) => {
+        setHud(snapshot);
+      },
+      (track) => {
+        setTrackData(track);
+      },
+    );
     engineRef.current = engine;
     setTrackData(engine.track);
 
@@ -54,7 +65,12 @@ export default function App() {
     });
   };
 
+  const handleSelectCar = (carId: string) => {
+    handleChangeConfig({ playerCarId: carId, playerColorId: 'factory' });
+  };
+
   const handleStartRace = () => {
+    setGarageOpen(false);
     (document.activeElement as HTMLElement | null)?.blur?.();
     engineRef.current?.startRace(false);
   };
@@ -96,7 +112,16 @@ export default function App() {
           onChangeConfig={handleChangeConfig}
           onStartRace={handleStartRace}
           onToggleMute={handleToggleMute}
+          onOpenGarage={() => setGarageOpen(true)}
           onOpenPitStudio={() => setPitStudioOpen(true)}
+        />
+      )}
+
+      {hud?.phase === 'title' && garageOpen && (
+        <GarageModal
+          selectedCarId={config.playerCarId}
+          onSelectCar={handleSelectCar}
+          onClose={() => setGarageOpen(false)}
         />
       )}
 

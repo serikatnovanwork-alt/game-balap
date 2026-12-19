@@ -1,17 +1,35 @@
-3D Circuit & Spectator Assets Attribution (CC BY 4.0)
-=====================================================
+3D Circuit, Spectator & Luxury Sports Car Assets Attribution
+============================================================
 
-Downloaded locally from https://vinish.dev/free-3d-models/
-License: Creative Commons Attribution 4.0 International (CC BY 4.0)
-https://creativecommons.org/licenses/by/4.0/
+1. Circuit & Spectator Models (CC BY 4.0)
+   Source: https://vinish.dev/free-3d-models/
+   License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+   https://creativecommons.org/licenses/by/4.0/
 
-Circuit models (/assets/models/circuit/):
-- "Covered Race Grandstand" (covered-race-grandstand.glb) by vinish.dev
-- "Pit Garage Block" (pit-garage-block.glb) by vinish.dev
-- "Race Control Tower" (race-control-tower.glb) by vinish.dev
-- "Start Finish Gantry" (start-finish-gantry.glb) by vinish.dev
-- "Race Circuit with Pit Lane" (race-circuit-pit-lane.glb) by vinish.dev
+   Core GP Circuit models (/assets/models/circuit/):
+   - "Covered Race Grandstand" (covered-race-grandstand.glb) by vinish.dev
+   - "Pit Garage Block" (pit-garage-block.glb) by vinish.dev
+   - "Race Control Tower" (race-control-tower.glb) by vinish.dev
+   - "Start Finish Gantry" (start-finish-gantry.glb) by vinish.dev
+   - "Race Circuit with Pit Lane" (race-circuit-pit-lane.glb) by vinish.dev
 
-3D Spectator people models (/assets/models/spectators/):
-- "Business Man", "Old Man", "Shopkeeper", "Woman in Dress" (low-poly-people) by vinish.dev
-- "Man in Hoodie", "Man in Shorts and Cap", "Woman in Tracksuit" (casual-people) by vinish.dev
+   Multi-Circuit Environment models (/assets/models/circuits/):
+   - Desert Canyon: red-rock-arch.glb, canyon-wall-section.glb, rally-service-bay.glb
+   - Harbour Drift Docks: container-stack-block.glb, harbour-quay-edge.glb, jersey-barrier-chicane.glb, cable-stayed-bridge.glb
+   - Kyoto Mount Fuji: snow-capped-mountain.glb, five-story-pagoda.glb, temple-gate.glb, autumn-maple.glb, pine-tree.glb
+   - Marina Bay Skyline: glass-office-tower.glb, needle-tower.glb, hotel-tower.glb, stadium-video-screen.glb, fan-palm.glb
+
+   3D Spectator people models (/assets/models/spectators/):
+   - "Business Man", "Old Man", "Shopkeeper", "Woman in Dress" (low-poly-people) by vinish.dev
+   - "Man in Hoodie", "Man in Shorts and Cap", "Woman in Tracksuit" (casual-people) by vinish.dev
+
+2. Luxury & Sports Car 3D Models (/assets/models/cars/)
+   - "Ferrari 458 Italia" (ferrari-458.glb): Originally from Sketchfab (by vicent091036, CC BY),
+     bundled via Three.js official examples (mrdoob/three.js).
+   - 17 Luxury & Motorsport Car Chassis by vinish.dev (CC BY 4.0):
+     gt-race-supercar.glb, wedge-supercar.glb, electric-hypercar.glb,
+     american-v8-supercar.glb, electric-super-gt.glb, four-door-super-saloon.glb,
+     front-engine-track-supercar.glb, super-suv.glb, v12-grand-tourer.glb,
+     hypercar.glb, targa-sports-car.glb, track-day-coupe.glb,
+     widebody-drift-coupe.glb, luxury-limousine.glb, rear-engine-sports-coupe.glb,
+     endurance-prototype.glb, formula-racer.glb
