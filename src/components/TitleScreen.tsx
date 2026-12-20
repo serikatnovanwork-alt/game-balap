@@ -9,7 +9,6 @@ interface TitleScreenProps {
   muted: boolean;
   onChangeConfig: (partial: Partial<RaceConfig>) => void;
   onStartRace: () => void;
-  onStartStory: () => void;
   onToggleMute: () => void;
   onRevCar: (carId?: string) => void;
   onOpenGarage: () => void;
@@ -58,7 +57,6 @@ export function TitleScreen({
   muted,
   onChangeConfig,
   onStartRace,
-  onStartStory,
   onToggleMute,
   onRevCar,
   onOpenGarage,
@@ -332,20 +330,6 @@ export function TitleScreen({
               </div>
             </div>
           </div>
-
-          {/* Mode Cerita — sinematik ~15 menit sebelum balapan */}
-          <button
-            type="button"
-            data-start-story="true"
-            onClick={onStartStory}
-            className="story-cta shine-sweep group flex w-full items-center justify-center gap-2.5 rounded-xl border border-amber-300/35 bg-gradient-to-r from-[#22160c] via-[#2c1c10] to-[#22160c] px-5 py-3 font-display text-sm font-bold tracking-[0.18em] text-amber-200 shadow-[0_10px_30px_-12px_rgba(255,170,80,0.45)] transition-all hover:border-amber-300/70 hover:text-amber-100 hover:shadow-[0_14px_38px_-10px_rgba(255,170,80,0.6)]"
-          >
-            <span className="text-base leading-none">🎬</span>
-            MODE CERITA
-            <span className="rounded-md border border-amber-300/30 px-1.5 py-0.5 text-[10px] font-semibold tracking-normal text-amber-200/80">
-              ~15 MENIT
-            </span>
-          </button>
 
           {/* CTA utama + Pit AI */}
           <div className="flex items-center gap-2 pt-0.5">
