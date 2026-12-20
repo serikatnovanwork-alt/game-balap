@@ -24,7 +24,8 @@ Cara pakai:
    membuka kembali atau keluar dari game.
 
 Fitur: POV kursi pembalap (setir + tangan sarung tangan, dasbor hidup,
-kaca spion virtual), fisika Simcade, drift, lawan AI, audio Web Audio.
+kaca spion virtual), fisika Simcade, drift, lawan AI, audio Web Audio,
+splash studio **SERIKA GAME** saat boot + dashboard responsif.
 
 ## Menjalankan (development)
 

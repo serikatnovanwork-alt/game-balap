@@ -2,6 +2,7 @@ import { Car, ChevronLeft, ChevronRight, Flame, MapPin, Play, Sparkles, Volume2,
 import { getLuxuryCarById, LUXURY_CARS } from '../game/carCatalog';
 import { CIRCUITS, getCircuitById } from '../game/circuits';
 import { CAR_COLORS, type RaceConfig, type TimeTheme } from '../game/types';
+import { SerikaCreditChip } from './SerikaLogo';
 
 interface TitleScreenProps {
   config: RaceConfig;
@@ -27,6 +28,29 @@ const CIRCUIT_SHORT_LABELS: Record<string, string> = {
   'kyoto-alpine': 'Kyoto Fuji',
   'monaco-skyline': 'Marina Bay',
 };
+
+/** Label seksi kecil konsisten (huruf kapital renggang, ikon amber). */
+function SectionLabel({
+  icon,
+  label,
+  value,
+}: {
+  icon?: React.ReactNode;
+  label: string;
+  value?: React.ReactNode;
+}) {
+  return (
+    <div className="dash-section-label mb-2 flex items-center justify-between gap-2">
+      <span className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.22em] text-slate-400">
+        {icon}
+        {label}
+      </span>
+      {value != null && (
+        <span className="truncate pl-2 font-display text-[11px] font-semibold text-amber-300">{value}</span>
+      )}
+    </div>
+  );
+}
 
 export function TitleScreen({
   config,
@@ -58,8 +82,11 @@ export function TitleScreen({
       : CAR_COLORS.find((c) => c.id === config.playerColorId)?.name ?? 'Cat Pabrik';
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-5 sm:p-8">
-      {/* Subtle directional gradient scrim only behind left/bottom text so the live 3D car & circuit shine unobstructed */}
+    <div
+      className="dash-wrap pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-4 sm:p-6 lg:p-8"
+      style={{ animation: 'sk-fade-in-title 0.55s ease both' }}
+    >
+      {/* Gradient scrim tipis agar teks terbaca tapi mobil 3D tetap tampil */}
       <div
         className="pointer-events-none fixed inset-0 -z-10"
         style={{
@@ -68,12 +95,12 @@ export function TitleScreen({
         }}
       />
 
-      {/* Top Row: Bespoke SVG Motorsport Title Lockup + Audio Toggle */}
+      {/* Baris atas: lockup Apex Horizon + audio */}
       <div className="flex items-start justify-between gap-4">
         <div className="max-w-md">
           <svg
             viewBox="0 0 380 86"
-            className="h-auto w-[240px] sm:w-[320px]"
+            className="dash-logo h-auto w-[220px] sm:w-[300px]"
             aria-label="Apex Horizon"
             role="img"
           >
@@ -112,39 +139,41 @@ export function TitleScreen({
             <rect x="66" y="80" width="248" height="3" fill="rgba(248,250,252,0.28)" />
             <rect x="66" y="80" width="94" height="3" fill="#ef4444" />
           </svg>
+          <div className="mt-2 flex items-center gap-2">
+            <span className="h-px w-8 bg-amber-400/70" />
+            <span className="font-display text-[9px] font-semibold tracking-[0.34em] text-slate-400">
+              PRESENTED BY SERIKA GAME
+            </span>
+          </div>
         </div>
 
         <button
           type="button"
           onClick={onToggleMute}
           aria-label={muted ? 'Nyalakan suara' : 'Bisukan suara'}
-          className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-lg border border-white/15 bg-[#0f131d]/85 text-slate-100 transition-colors hover:border-amber-400/60 hover:text-amber-300"
+          className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-xl border border-white/15 bg-[#0f131d]/85 text-slate-100 transition-all hover:scale-105 hover:border-amber-400/60 hover:text-amber-300"
         >
           {muted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
         </button>
       </div>
 
-      {/* Left-Third Compact Garage & Circuit Controls (keeps center 3D car showcase unobstructed) */}
-      <div className="flex flex-col gap-4 sm:max-w-[368px]">
-        <div className="pointer-events-auto flex flex-col gap-3.5 rounded-xl border border-white/12 bg-[#0c1018]/88 p-4 shadow-2xl">
-          {/* Active Luxury Car Picker + 100-Car Garage Button */}
+      {/* Panel konfigurasi balapan — kartu kaca responsif */}
+      <div className="flex max-h-full min-h-0 flex-col gap-3 lg:max-w-[386px] md:max-w-[360px] max-w-[400px]">
+        <div className="dash-panel thin-scroll pointer-events-auto flex max-h-full min-h-0 flex-col gap-3 overflow-y-auto rounded-2xl border border-white/12 bg-[#0c1018]/92 p-4 shadow-[0_24px_60px_-12px_rgba(0,0,0,0.75)] backdrop-blur-md">
+          {/* Kartu mobil aktif */}
           <div>
-            <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-slate-300">
-              <span className="flex items-center gap-1.5">
-                <Car className="h-3.5 w-3.5 text-amber-400" />
-                Mobil Mewah
-              </span>
-              <span className="font-display font-bold tabular-nums text-amber-300">
-                #{String(activeCar.number).padStart(3, '0')} / {LUXURY_CARS.length}
-              </span>
-            </div>
+            <SectionLabel
+              icon={<Car className="h-3.5 w-3.5 text-amber-400" />}
+              label="Mobil Mewah"
+              value={`#${String(activeCar.number).padStart(3, '0')} / ${LUXURY_CARS.length}`}
+            />
 
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => cycleCar(-1)}
                 aria-label="Mobil sebelumnya"
-                className="flex h-10 w-8 shrink-0 items-center justify-center rounded-lg border border-white/12 bg-white/6 text-slate-200 transition-colors hover:border-amber-400/60 hover:text-amber-300"
+                className="flex h-11 w-8 shrink-0 items-center justify-center rounded-l-xl border border-white/12 bg-white/[0.06] text-slate-200 transition-colors hover:border-amber-400/60 hover:text-amber-300"
               >
                 <ChevronLeft className="h-4 w-4" />
               </button>
@@ -153,18 +182,19 @@ export function TitleScreen({
                 type="button"
                 data-open-garage="true"
                 onClick={onOpenGarage}
-                className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border border-white/12 bg-white/[0.06] px-3 py-1.5 text-left transition-colors hover:border-amber-400/60 hover:bg-white/[0.1]"
+                className="group flex min-w-0 flex-1 items-center justify-between gap-2 rounded-xl border border-white/12 bg-gradient-to-r from-white/[0.07] to-white/[0.03] px-3 py-2 text-left transition-colors hover:border-amber-400/60 hover:from-amber-400/10"
               >
                 <div className="min-w-0">
-                  <div className="truncate font-display text-sm font-bold text-white">
-                    {activeCar.brand} {activeCar.name}
+                  <div className="font-display text-[10px] font-semibold uppercase tracking-[0.2em] text-amber-400/90">
+                    {activeCar.brand}
                   </div>
+                  <div className="truncate font-display text-sm font-bold text-white">{activeCar.name}</div>
                   <div className="truncate text-[11px] text-slate-400">
                     {activeCar.engineSound.engineLabel} · {activeCar.topSpeedKmh} km/j
                   </div>
                 </div>
-                <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 font-display text-[11px] font-bold text-amber-300">
-                  Garasi
+                <span className="shrink-0 rounded-lg bg-amber-500/20 px-2 py-1 font-display text-[10px] font-bold tracking-wider text-amber-300">
+                  GARASI
                 </span>
               </button>
 
@@ -174,31 +204,20 @@ export function TitleScreen({
                 onClick={() => onRevCar(activeCar.id)}
                 title="Tes Suara Mesin"
                 aria-label="Tes suara mesin mobil ini"
-                className="flex h-10 w-9 shrink-0 items-center justify-center rounded-lg border border-amber-500/35 bg-amber-500/12 text-amber-300 transition-colors hover:bg-amber-500/25 hover:text-amber-200"
+                className="flex h-11 w-9 shrink-0 items-center justify-center rounded-r-xl border border-amber-500/35 bg-amber-500/12 text-amber-300 transition-colors hover:bg-amber-500/25 hover:text-amber-200"
               >
                 <Flame className="h-4 w-4" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => cycleCar(1)}
-                aria-label="Mobil berikutnya"
-                className="flex h-10 w-8 shrink-0 items-center justify-center rounded-lg border border-white/12 bg-white/6 text-slate-200 transition-colors hover:border-amber-400/60 hover:text-amber-300"
-              >
-                <ChevronRight className="h-4 w-4" />
               </button>
             </div>
           </div>
 
-          {/* 5 Switchable 3D Circuits */}
+          {/* Sirkuit */}
           <div>
-            <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-slate-300">
-              <span className="flex items-center gap-1.5">
-                <MapPin className="h-3.5 w-3.5 text-amber-400" />
-                Sirkuit ({CIRCUITS.length})
-              </span>
-              <span className="truncate pl-2 text-[11px] text-amber-300">{activeCircuit.location}</span>
-            </div>
+            <SectionLabel
+              icon={<MapPin className="h-3.5 w-3.5 text-amber-400" />}
+              label={`Sirkuit (${CIRCUITS.length})`}
+              value={activeCircuit.location}
+            />
             <div className="grid grid-cols-3 gap-1.5">
               {CIRCUITS.map((c) => {
                 const active = config.circuitId === c.id;
@@ -209,10 +228,10 @@ export function TitleScreen({
                     data-circuit-id={c.id}
                     onClick={() => onChangeConfig({ circuitId: c.id })}
                     aria-pressed={active}
-                    className={`rounded-md px-2 py-1.5 text-xs font-semibold transition-colors truncate ${
+                    className={`truncate rounded-lg px-2 py-1.5 text-xs font-semibold transition-all ${
                       active
-                        ? 'bg-amber-500 text-slate-950'
-                        : 'bg-white/8 text-slate-200 hover:bg-white/14'
+                        ? 'bg-gradient-to-b from-amber-400 to-amber-500 text-slate-950 shadow-[0_4px_14px_-4px_rgba(245,158,11,0.55)]'
+                        : 'bg-white/[0.07] text-slate-200 hover:bg-white/[0.13]'
                     }`}
                   >
                     {CIRCUIT_SHORT_LABELS[c.id] ?? c.name}
@@ -222,12 +241,9 @@ export function TitleScreen({
             </div>
           </div>
 
-          {/* Paint Swatches (Factory + 6 Custom Paints) */}
+          {/* Warna cat */}
           <div>
-            <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-slate-300">
-              <span>Warna Cat</span>
-              <span className="text-amber-300">{activeColorName}</span>
-            </div>
+            <SectionLabel label="Warna Cat" value={activeColorName} />
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -235,7 +251,7 @@ export function TitleScreen({
                 aria-label="Pilih warna asli pabrik"
                 aria-pressed={config.playerColorId === 'factory'}
                 title="Warna Asli Pabrik"
-                className={`relative h-7 w-7 rounded-full border-2 transition-transform ${
+                className={`relative h-8 w-8 rounded-full border-2 transition-transform ${
                   config.playerColorId === 'factory'
                     ? 'scale-110 border-white ring-2 ring-amber-400'
                     : 'border-white/30 hover:scale-105'
@@ -256,7 +272,7 @@ export function TitleScreen({
                     onClick={() => onChangeConfig({ playerColorId: c.id })}
                     aria-label={`Pilih warna ${c.swatchLabel}`}
                     aria-pressed={active}
-                    className={`h-7 w-7 rounded-full border-2 transition-transform ${
+                    className={`h-8 w-8 rounded-full border-2 transition-transform ${
                       active
                         ? 'scale-110 border-white ring-2 ring-amber-400'
                         : 'border-white/25 hover:scale-105'
@@ -270,20 +286,20 @@ export function TitleScreen({
 
           <div className="h-px bg-white/10" />
 
-          {/* Laps & Lighting Theme */}
+          {/* Lap & waktu */}
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <div className="mb-1.5 text-xs font-medium text-slate-300">Jumlah Lap</div>
-              <div className="flex gap-1 rounded-lg bg-white/8 p-1">
+              <SectionLabel label="Jumlah Lap" />
+              <div className="flex gap-1 rounded-xl bg-white/[0.06] p-1">
                 {([3, 5] as const).map((lap) => (
                   <button
                     key={lap}
                     type="button"
                     onClick={() => onChangeConfig({ totalLaps: lap })}
                     aria-pressed={config.totalLaps === lap}
-                    className={`flex-1 rounded-md py-1.5 font-display text-sm font-semibold tabular-nums transition-colors ${
+                    className={`flex-1 rounded-lg py-1.5 font-display text-sm font-semibold tabular-nums transition-all ${
                       config.totalLaps === lap
-                        ? 'bg-amber-500 text-slate-950'
+                        ? 'bg-white text-slate-950 shadow-[0_3px_10px_-3px_rgba(255,255,255,0.45)]'
                         : 'text-slate-200 hover:bg-white/10'
                     }`}
                   >
@@ -294,17 +310,17 @@ export function TitleScreen({
             </div>
 
             <div>
-              <div className="mb-1.5 text-xs font-medium text-slate-300">Waktu</div>
-              <div className="flex gap-1 rounded-lg bg-white/8 p-1">
+              <SectionLabel label="Waktu" />
+              <div className="flex gap-1 rounded-xl bg-white/[0.06] p-1">
                 {THEMES.map((t) => (
                   <button
                     key={t.id}
                     type="button"
                     onClick={() => onChangeConfig({ theme: t.id })}
                     aria-pressed={config.theme === t.id}
-                    className={`flex-1 rounded-md px-1 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    className={`flex-1 whitespace-nowrap rounded-lg px-1 py-1.5 text-xs font-semibold transition-all ${
                       config.theme === t.id
-                        ? 'bg-white text-slate-950'
+                        ? 'bg-white text-slate-950 shadow-[0_3px_10px_-3px_rgba(255,255,255,0.45)]'
                         : 'text-slate-200 hover:bg-white/10'
                     }`}
                   >
@@ -315,13 +331,13 @@ export function TitleScreen({
             </div>
           </div>
 
-          {/* Primary Action CTA + Secondary AI Pit Studio */}
+          {/* CTA utama + Pit AI */}
           <div className="flex items-center gap-2 pt-0.5">
             <button
               type="button"
               data-start="true"
               onClick={onStartRace}
-              className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-red-600 px-5 py-3 font-display text-base font-bold tracking-wider text-white transition-colors hover:bg-red-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400 whitespace-nowrap"
+              className="shine-sweep flex flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-red-600 via-red-500 to-orange-500 px-5 py-3.5 font-display text-base font-bold tracking-wider text-white shadow-[0_12px_34px_-10px_rgba(239,68,68,0.7)] transition-transform hover:scale-[1.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
             >
               <Play className="h-4 w-4 fill-current" />
               START RACE
@@ -330,7 +346,7 @@ export function TitleScreen({
               type="button"
               onClick={onOpenPitStudio}
               aria-label="Buka Pit Studio AI"
-              className="flex h-[48px] items-center justify-center gap-1.5 rounded-lg border border-white/18 bg-[#182030] px-3.5 text-xs font-semibold text-slate-100 transition-colors hover:border-sky-400/70 hover:text-sky-300 whitespace-nowrap"
+              className="flex h-[52px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-white/18 bg-[#182030] px-3.5 text-xs font-semibold text-slate-100 transition-colors hover:border-sky-400/70 hover:text-sky-300"
             >
               <Sparkles className="h-4 w-4 text-sky-400" />
               Pit AI
@@ -339,11 +355,12 @@ export function TitleScreen({
         </div>
       </div>
 
-      {/* Flat Borderless Single-Line Control Hint */}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-200/90 hud-text-shadow">
+      {/* Baris bawah: hint kontrol + kredit studio */}
+      <div className="flex flex-wrap items-center justify-between gap-3 text-xs font-medium text-slate-200/90 hud-text-shadow">
         <p className="m-0">
           WASD / Panah Kemudi · Space Drift · Shift Nitro · C Kamera · B Lihat Belakang · R Reset · Esc Pause
         </p>
+        <SerikaCreditChip />
       </div>
     </div>
   );

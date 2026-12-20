@@ -8,6 +8,7 @@ import { GarageModal } from './components/GarageModal';
 import { FinishModal, PauseModal } from './components/Modals';
 import { PitStudioDrawer } from './components/PitStudioDrawer';
 import { RaceHUD } from './components/RaceHUD';
+import { SplashScreen } from './components/SplashScreen';
 import { TitleScreen } from './components/TitleScreen';
 import { LUXURY_CARS } from './game/carCatalog';
 import { RacingEngine } from './game/RacingEngine';
@@ -29,39 +30,55 @@ export default function App() {
   const [garageOpen, setGarageOpen] = useState(false);
   const [pitStudioOpen, setPitStudioOpen] = useState(false);
 
+  // Splash studio Serika Game saat boot (?nosplash=1 untuk melewati)
+  const skipSplash =
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('nosplash') === '1';
+  const [booted, setBooted] = useState(skipSplash);
+  const [engineReady, setEngineReady] = useState(false);
+
   useEffect(() => {
     const el = mountRef.current;
     if (!el) return;
 
-    const engine = new RacingEngine(
-      el,
-      (snapshot) => {
-        setHud(snapshot);
-      },
-      (track) => {
-        setTrackData(track);
-      },
-    );
-    engineRef.current = engine;
-    setTrackData(engine.track);
+    let disposed = false;
+    let engine: RacingEngine | null = null;
 
-    // Support ?autostart=1, ?car=car-058, ?camera=cockpit for instant entry
-    const params = new URLSearchParams(window.location.search);
-    const urlCar = params.get('car');
-    if (urlCar && LUXURY_CARS.some((c) => c.id === urlCar)) {
-      setConfig((prev) => ({ ...prev, playerCarId: urlCar }));
-      engine.setConfig({ playerCarId: urlCar });
-    }
-    const urlCamera = params.get('camera');
-    if (urlCamera === 'cockpit' || urlCamera === 'chase_close' || urlCamera === 'chase_far' || urlCamera === 'hood') {
-      engine.setCameraMode(urlCamera);
-    }
-    if (params.get('autostart') === '1') {
-      engine.startRace(true);
-    }
+    // Tunda init engine sejenak supaya frame pertama splash ter-render mulus
+    const bootTimer = window.setTimeout(() => {
+      if (disposed) return;
+      engine = new RacingEngine(
+        el,
+        (snapshot) => {
+          setHud(snapshot);
+        },
+        (track) => {
+          setTrackData(track);
+        },
+      );
+      engineRef.current = engine;
+      setTrackData(engine.track);
+      setEngineReady(true);
+
+      // Support ?autostart=1, ?car=car-058, ?camera=cockpit for instant entry
+      const params = new URLSearchParams(window.location.search);
+      const urlCar = params.get('car');
+      if (urlCar && LUXURY_CARS.some((c) => c.id === urlCar)) {
+        setConfig((prev) => ({ ...prev, playerCarId: urlCar }));
+        engine.setConfig({ playerCarId: urlCar });
+      }
+      const urlCamera = params.get('camera');
+      if (urlCamera === 'cockpit' || urlCamera === 'chase_close' || urlCamera === 'chase_far' || urlCamera === 'hood') {
+        engine.setCameraMode(urlCamera);
+      }
+      if (params.get('autostart') === '1') {
+        engine.startRace(true);
+      }
+    }, 350);
 
     return () => {
-      engine.dispose();
+      disposed = true;
+      window.clearTimeout(bootTimer);
+      engine?.dispose();
       engineRef.current = null;
     };
   }, []);
@@ -119,7 +136,11 @@ export default function App() {
       {/* Isolated WebGL canvas host — never unmounted on HUD state updates */}
       <div ref={mountRef} className="fixed inset-0 z-0 h-full w-full" />
 
-      {hud?.phase === 'title' && (
+      {!booted && (
+        <SplashScreen ready={engineReady} onComplete={() => setBooted(true)} />
+      )}
+
+      {booted && hud?.phase === 'title' && (
         <TitleScreen
           config={config}
           muted={hud.muted}

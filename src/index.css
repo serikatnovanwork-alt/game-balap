@@ -79,3 +79,106 @@ body,
 .wrong-way-flash {
   animation: wrongWayFlash 0.55s ease-in-out infinite;
 }
+
+/* ── Splash Serika Game ─────────────────────────────────────────────── */
+@keyframes sk-logo-in {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.94);
+    filter: blur(6px);
+  }
+  60% {
+    filter: blur(0);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+
+@keyframes sk-fade-up {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 10px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+@keyframes sk-sweep {
+  0%,
+  100% {
+    transform: translateX(-12%) skewX(-8deg);
+    opacity: 0.35;
+  }
+  50% {
+    transform: translateX(12%) skewX(-8deg);
+    opacity: 0.7;
+  }
+}
+
+/* ── Util dashboard ─────────────────────────────────────────────────── */
+.thin-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(245, 158, 11, 0.35) transparent;
+}
+.thin-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+.thin-scroll::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.35);
+}
+
+/* Kilau CTA sekali jalan saat hover */
+.shine-sweep {
+  position: relative;
+  overflow: hidden;
+}
+.shine-sweep::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, transparent 30%, rgba(255, 255, 255, 0.28) 48%, transparent 62%);
+  transform: translateX(-110%);
+  transition: transform 0.55s ease;
+  pointer-events: none;
+}
+.shine-sweep:hover::after {
+  transform: translateX(110%);
+}
+
+/* Kompresi otomatis dashboard pada layar pendek (responsif) */
+@media (max-height: 760px) {
+  .dash-panel {
+    gap: 0.55rem !important;
+    padding: 0.85rem !important;
+  }
+  .dash-panel .dash-section-label {
+    margin-bottom: 0.25rem !important;
+  }
+}
+
+@media (max-height: 620px) {
+  .dash-wrap {
+    padding-top: 0.65rem !important;
+    padding-bottom: 0.65rem !important;
+  }
+  .dash-logo {
+    width: 190px !important;
+  }
+}
+
+@keyframes sk-fade-in-title {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
