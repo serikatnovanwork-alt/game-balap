@@ -23,8 +23,10 @@ Cara pakai:
 4. Saat bermain, ada ikon kecil di **system tray** (dekat jam) untuk
    membuka kembali atau keluar dari game.
 
-Fitur: POV kursi pembalap (setir + tangan sarung tangan, dasbor hidup,
-kaca spion virtual), fisika Simcade, drift, lawan AI, audio Web Audio,
+Fitur: **Mode Cerita sinematik (~15 menit, 6 bab — narasi suara, kartu bab,
+letterbox film, color grading)** yang berakhir mulus di grid start · POV kursi
+pembalap (setir + tangan sarung tangan, dasbor hidup, kaca spion virtual) ·
+fisika Simcade (substepping real-time), drift, lawan AI · audio Web Audio ·
 splash studio **SERIKA GAME** saat boot + dashboard responsif.
 
 ## Menjalankan (development)
