@@ -101,12 +101,6 @@ export class RacingEngine {
 
   private phase: GamePhase = 'title';
   private countdownTimer = 0;
-  /** Mode sinematik (cerita) — kamera & dunia dikendalikan StoryDirector. */
-  private cinematicMode = false;
-  private cinematicTickCb: ((dt: number) => void) | null = null;
-  private cinematicForceLights = false;
-  private savedExposure = 1;
-  private savedFog: THREE.Fog | THREE.FogExp2 | null = null;
   /** MATEMATIKA: akumulator substepping fisika (quality/math/fixedStep). */
   private simSteps = new FixedStepAccumulator({ fixedDt: 1 / 50, maxStepsPerFrame: 12 });
   /** ARSITEKTUR: cache env map per (tema, instans sirkuit) — bangun sekali, pakai selamanya. */
@@ -467,130 +461,6 @@ export class RacingEngine {
     this.applyThemeWithEnv(true);
     this.updateCameraInstantForTitle();
     this.onTrackChange?.(this.track);
-  }
-
-  // ══════════════ API sinematik (mode cerita — story/engine) ══════════════
-
-  public setCinematicMode(on: boolean): void {
-    if (on === this.cinematicMode) return;
-    this.cinematicMode = on;
-    if (on) {
-      this.savedExposure = this.renderer.toneMappingExposure;
-      this.savedFog = this.scene.fog;
-    } else {
-      this.renderer.toneMappingExposure = this.savedExposure;
-      this.scene.fog = this.savedFog;
-      this.cinematicForceLights = false;
-      this.cockpit.root.visible = false;
-      if (this.rigs[0]) this.rigs[0].root.visible = true;
-    }
-  }
-
-  public setCinematicTick(cb: ((dt: number) => void) | null): void {
-    this.cinematicTickCb = cb;
-  }
-
-  public setCinematicCamera(pose: {
-    px: number; py: number; pz: number;
-    lx: number; ly: number; lz: number;
-    fov: number; roll: number;
-  }): void {
-    this.camera.up.set(Math.sin(pose.roll), Math.cos(pose.roll), 0);
-    this.camera.position.set(pose.px, pose.py, pose.pz);
-    this.camera.lookAt(pose.lx, pose.ly, pose.lz);
-    this.camFov = pose.fov;
-    if (Math.abs(this.camera.fov - pose.fov) > 0.01) {
-      this.camera.fov = pose.fov;
-      this.camera.updateProjectionMatrix();
-    }
-  }
-
-  public setCinematicLights(force: boolean): void {
-    this.cinematicForceLights = force;
-  }
-
-  public setStoryExposure(v: number): void {
-    if (Number.isFinite(v)) this.renderer.toneMappingExposure = v;
-  }
-
-  public setStoryFog(density: number, color: number): void {
-    const d = Number.isFinite(density) ? density : 0.01;
-    const c = Number.isFinite(color) ? color : 0x101418;
-    const f = this.scene.fog;
-    if (f instanceof THREE.FogExp2) {
-      f.density = d;
-      f.color.setHex(c);
-    } else {
-      this.scene.fog = new THREE.FogExp2(c, d);
-    }
-  }
-
-  public setStoryTheme(theme: 'day' | 'sunset' | 'night'): void {
-    this.setConfig({ theme });
-  }
-
-  public setCockpitVisible(v: boolean): void {
-    this.cockpit.root.visible = v;
-    if (this.rigs[0]) this.rigs[0].root.visible = !v;
-  }
-
-  public updateCockpitCinematic(x: number, z: number, yaw: number, speedKmh: number): void {
-    this.cockpit.update({
-      x,
-      z,
-      yaw,
-      steerAngle: 0,
-      wheelAngleRad: 0,
-      wheelSpin: this.timeSec * speedKmh * 0.02,
-      wheelVibrationRad: 0,
-      rightPaddlePull: 0,
-      leftPaddlePull: 0,
-      cabinBuzzY: 0,
-      bodyRoll: 0,
-      bodyPitch: 0,
-      speedKmh,
-      travelDist: this.playerTravelDist,
-      rpm: 1800 + speedKmh * 60,
-      maxRpm: MAX_RPM,
-      gear: '2',
-      nitro: 0.6,
-      nitroActive: false,
-      timeSec: this.timeSec,
-      rival0: this._mirrorRival0,
-      rival1: this._mirrorRival1,
-    });
-    this._mirrorRival0.active = 0;
-    this._mirrorRival1.active = 0;
-    this._mirrorRival0.distBehind = 999;
-    this._mirrorRival1.distBehind = 999;
-  }
-
-  public setCarPoseCinematic(index: number, x: number, z: number, yaw: number, speed: number): void {
-    const car = this.cars[index];
-    if (!car) return;
-    car.x = x;
-    car.z = z;
-    car.yaw = yaw;
-    car.speed = speed;
-    car.wheelSpin = (car.wheelSpin + speed * 0.06) % (Math.PI * 2);
-  }
-
-  public getHeroPoseCinematic(): { x: number; z: number; yaw: number } {
-    const car = this.cars[0];
-    return car ? { x: car.x, z: car.z, yaw: car.yaw } : { x: 135, z: 252, yaw: 3.53 };
-  }
-
-  public storyCheer(intensity: number): void {
-    this.audio.playCrowdCheerSwell(Math.max(0, Math.min(1, intensity)));
-    this.crowdSurge = Math.max(0, Math.min(1, intensity));
-  }
-
-  public attachStoryProp(obj: THREE.Object3D): void {
-    this.scene.add(obj);
-  }
-
-  public detachStoryProp(obj: THREE.Object3D): void {
-    this.scene.remove(obj);
   }
 
   public setConfig(partial: Partial<RaceConfig>): void {
@@ -1002,7 +872,7 @@ export class RacingEngine {
     const dt = Math.max(0.001, Math.min(0.25, rawDt));
     this.timeSec += dt;
 
-    if (this.phase === 'title' && !this.cinematicMode) {
+    if (this.phase === 'title') {
       this.orbitAngle += dt * 0.2;
       const player = this.cars[0];
       if (player) {
@@ -1063,7 +933,7 @@ export class RacingEngine {
           timeSec: this.timeSec,
         });
       });
-    } else if (this.phase === 'countdown' || this.phase === 'playing' || this.cinematicMode) {
+    } else if (this.phase === 'countdown' || this.phase === 'playing') {
       if (this.bannerTimer > 0) {
         this.bannerTimer -= dt;
         if (this.bannerTimer <= 0) {
@@ -1207,13 +1077,7 @@ export class RacingEngine {
         } // akhir langkah simulasi tetap
       }
 
-      // Hook sinematik (mode cerita) — dijalankan sebelum update visual agar
-      // pose mobil & kamera dari StoryDirector langsung terpakai frame ini.
-      if (this.cinematicMode && this.cinematicTickCb) {
-        this.cinematicTickCb(dt);
-      }
-
-      const isNight = this.config.theme === 'night' || this.cinematicForceLights;
+      const isNight = this.config.theme === 'night';
       const isSunset = this.config.theme === 'sunset';
       this.smokeAccum += dt;
       this.skidAccum += dt;
@@ -1256,9 +1120,7 @@ export class RacingEngine {
       }
 
       this.effects.update(dt);
-      if (!this.cinematicMode) {
-        this.updateChaseCamera(dt);
-      }
+      this.updateChaseCamera(dt);
 
       this.crowdSurge = Math.max(0, this.crowdSurge - dt * 0.35);
 
