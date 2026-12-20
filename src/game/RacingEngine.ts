@@ -24,6 +24,9 @@ import {
   stepCarPhysics,
   type CarState,
 } from './physics';
+import { FixedStepAccumulator } from './quality/math/fixedStep';
+import { ResourceCache } from './quality/engine/resourceCache';
+import { applyCabinLighting } from './quality/graphics/cabinLight';
 import {
   computeTexelSnappedShadowCoords,
   DynamicResolutionController,
@@ -98,6 +101,12 @@ export class RacingEngine {
 
   private phase: GamePhase = 'title';
   private countdownTimer = 0;
+  /** MATEMATIKA: akumulator substepping fisika (quality/math/fixedStep). */
+  private simSteps = new FixedStepAccumulator({ fixedDt: 1 / 50, maxStepsPerFrame: 12 });
+  /** ARSITEKTUR: cache env map per (tema, instans sirkuit) — bangun sekali, pakai selamanya. */
+  private envCache = new ResourceCache<string, EnvMapHandle>();
+  /** Nomor seri instans sirkuit — bagian kunci cache env. */
+  private circuitSerial = 0;
   private countdownStep = 0;
   private raceTimeMs = 0;
   private cameraMode: CameraMode = 'cockpit';
@@ -232,6 +241,7 @@ export class RacingEngine {
     this.track = buildTrackData(this.config.circuitId);
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.textures = createProceduralTextures(maxAniso);
+    this.circuitSerial++;
     this.circuit = buildCircuitEnvironment(
       this.scene,
       this.track,
@@ -277,15 +287,19 @@ export class RacingEngine {
 
   private applyThemeWithEnv(forceRebuildEnv = false): void {
     const skyTex = this.circuit.applyTheme(this.config.theme, this.scene);
-    if (forceRebuildEnv || !this.currentEnvMap || this.appliedEnvTheme !== this.config.theme) {
-      const nextEnv = buildProceduralEnvMap(this.renderer, this.config.theme, skyTex);
-      if (this.currentEnvMap) {
-        this.currentEnvMap.dispose();
-      }
-      this.currentEnvMap = nextEnv;
-      this.appliedEnvTheme = this.config.theme;
-      this.scene.environment = nextEnv.texture;
+    // ARSITEKTUR (quality/engine/resourceCache): env map di-cache per
+    // (tema, instans sirkuit) — ganti tema tidak membangun ulang cube render
+    // target; forceRebuildEnv memaksa bangun ulang entri tersebut.
+    const cacheKey = `${this.config.theme}|${this.circuitSerial}`;
+    if (forceRebuildEnv && this.envCache.has(cacheKey)) {
+      this.envCache.delete(cacheKey, (h) => h.dispose());
     }
+    const nextEnv = this.envCache.get(cacheKey, () =>
+      buildProceduralEnvMap(this.renderer, this.config.theme, skyTex),
+    );
+    this.currentEnvMap = nextEnv;
+    this.appliedEnvTheme = this.config.theme;
+    this.scene.environment = nextEnv.texture;
 
     this.renderer.toneMappingExposure =
       this.config.theme === 'night' ? 1.12 : this.config.theme === 'sunset' ? 1.08 : 1.06;
@@ -433,6 +447,7 @@ export class RacingEngine {
 
     this.track = buildTrackData(this.config.circuitId);
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    this.circuitSerial++;
     this.circuit = buildCircuitEnvironment(
       this.scene,
       this.track,
@@ -783,6 +798,9 @@ export class RacingEngine {
 
   private handleContextRestored = (): void => {
     this.appliedEnvTheme = null;
+    // GPU resource cache tidak valid setelah context restore — buang semua.
+    this.envCache.disposeEach((h) => h.dispose());
+    this.currentEnvMap = null;
     this.syncViewportSize(true);
     this.applyThemeWithEnv(true);
     this.lastTime = performance.now();
@@ -848,8 +866,10 @@ export class RacingEngine {
     const now = performance.now();
     const rawDt = (now - this.lastTime) / 1000;
     this.lastTime = now;
-    // Clamp dt <= 0.05s for consistent physics at 60/120/144Hz
-    const dt = Math.max(0.001, Math.min(0.05, rawDt));
+    // MATEMATIKA (quality/math/fixedStep): master clock = waktu NYATA (cap 0,25 s
+    // untuk tab-switch). Kestabilan fisika dijamin substepping fixed-step di
+    // bawah — tanpa clamp ketat, game tidak slow-motion saat fps turun.
+    const dt = Math.max(0.001, Math.min(0.25, rawDt));
     this.timeSec += dt;
 
     if (this.phase === 'title') {
@@ -927,6 +947,9 @@ export class RacingEngine {
         const newStep = Math.min(6, 1 + Math.floor(this.countdownTimer / 0.85));
         if (newStep !== this.countdownStep) {
           this.countdownStep = newStep;
+          // TRIK ANIMATOR (quality/animator/countdownCue): push langkah ke HUD
+          // agar overlay angka 3-2-1-GO berdetak tepat pada ketukan lampu.
+          this.pushHudSnapshot();
           if (newStep <= 5) {
             this.circuit.setCountdownLights(newStep);
             this.audio.playCountdownBeep(false);
@@ -945,27 +968,32 @@ export class RacingEngine {
         this.hitstopTimer -= dt;
       } else {
         const allowMove = this.phase === 'playing';
-        if (allowMove) this.raceTimeMs += dt * 1000;
+        // MATEMATIKA (quality/math/fixedStep): substepping — N langkah tetap per
+        // frame → fisika real-time & stabil walau fps turun (tanpa slow-motion).
+        const stepCount = this.simSteps.advance(dt);
+        for (let simStep = 0; simStep < stepCount; simStep++) {
+          const stepDt = this.simSteps.fixedDt;
+          if (allowMove) this.raceTimeMs += stepDt * 1000;
 
-        const player = this.cars[0];
-        const playerInput = this.getEffectivePlayerInput();
-        const playerProgress = player?.totalProgress ?? 0;
+          const player = this.cars[0];
+          const playerInput = this.getEffectivePlayerInput();
+          const playerProgress = player?.totalProgress ?? 0;
 
-        for (let i = 0; i < this.cars.length; i++) {
-          const car = this.cars[i];
-          const inp = car.isPlayer
-            ? car.finished
-              ? computeAiInput(car, this.cars, this.track, playerProgress, dt)
-              : playerInput
-            : computeAiInput(car, this.cars, this.track, playerProgress, dt);
+          for (let i = 0; i < this.cars.length; i++) {
+            const car = this.cars[i];
+            const inp = car.isPlayer
+              ? car.finished
+                ? computeAiInput(car, this.cars, this.track, playerProgress, stepDt)
+                : playerInput
+              : computeAiInput(car, this.cars, this.track, playerProgress, stepDt);
 
-          const res = stepCarPhysics(car, inp, this.track, dt, this.raceTimeMs, this.config.totalLaps, allowMove);
+            const res = stepCarPhysics(car, inp, this.track, stepDt, this.raceTimeMs, this.config.totalLaps, allowMove);
 
-          if (car.isPlayer) {
-            this.playerTravelDist += Math.abs(car.speed) * dt;
-            if (this.backfireAudioCooldown > 0) {
-              this.backfireAudioCooldown -= dt;
-            }
+            if (car.isPlayer) {
+              this.playerTravelDist += Math.abs(car.speed) * stepDt;
+              if (this.backfireAudioCooldown > 0) {
+                this.backfireAudioCooldown -= stepDt;
+              }
             const soundProfile = this.audio.getProfile();
             if (res.didShift && allowMove) {
               this.playerDidShift = true;
@@ -1046,6 +1074,7 @@ export class RacingEngine {
             this.audio.playCollision(hit.intensity);
           }
         }
+        } // akhir langkah simulasi tetap
       }
 
       const isNight = this.config.theme === 'night';
@@ -1445,7 +1474,7 @@ export class RacingEngine {
     this.rigs = [];
 
     if (this.currentEnvMap) {
-      this.currentEnvMap.dispose();
+      this.envCache.disposeEach((h) => h.dispose());
       this.currentEnvMap = null;
     }
     this.scene.environment = null;

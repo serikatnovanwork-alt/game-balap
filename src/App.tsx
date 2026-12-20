@@ -8,6 +8,7 @@ import { GarageModal } from './components/GarageModal';
 import { FinishModal, PauseModal } from './components/Modals';
 import { PitStudioDrawer } from './components/PitStudioDrawer';
 import { RaceHUD } from './components/RaceHUD';
+import { CountdownOverlay } from './components/CountdownOverlay';
 import { SplashScreen } from './components/SplashScreen';
 import { TitleScreen } from './components/TitleScreen';
 import { LUXURY_CARS } from './game/carCatalog';
@@ -58,6 +59,10 @@ export default function App() {
       engineRef.current = engine;
       setTrackData(engine.track);
       setEngineReady(true);
+      // Hook diagnostik (?debug=1) — untuk pengujian otomatis & debugging lapangan
+      if (new URLSearchParams(window.location.search).get('debug') === '1') {
+        (window as unknown as { __apex?: unknown }).__apex = engine;
+      }
 
       // Support ?autostart=1, ?car=car-058, ?camera=cockpit for instant entry
       const params = new URLSearchParams(window.location.search);
@@ -163,6 +168,8 @@ export default function App() {
       )}
 
       {hud && trackData && (hud.phase === 'countdown' || hud.phase === 'playing') && (
+        <>
+          <CountdownOverlay step={hud.countdownStep} />
         <RaceHUD
           hud={hud}
           track={trackData}
@@ -172,6 +179,7 @@ export default function App() {
           onCycleCamera={handleCycleCamera}
           onTouchInput={(p) => engineRef.current?.setTouchInput(p)}
         />
+        </>
       )}
 
       {hud?.phase === 'paused' && (

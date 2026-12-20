@@ -46,9 +46,9 @@ export function createVirtualMirrorMaterial(): {
   uniforms: VirtualMirrorUniforms;
 } {
   const uniforms: VirtualMirrorUniforms = {
-    uSkyTop: { value: new THREE.Color(0x1f355e) },
-    uHorizon: { value: new THREE.Color(0xe68b52) },
-    uRoad: { value: new THREE.Color(0x1c222e) },
+    uSkyTop: { value: new THREE.Color(0x2a4670) },
+    uHorizon: { value: new THREE.Color(0xf29a5f) },
+    uRoad: { value: new THREE.Color(0x262e3c) },
     uTravelDist: { value: 0 },
     uRoll: { value: 0 },
     uPitch: { value: 0 },
@@ -120,10 +120,11 @@ export function createVirtualMirrorMaterial(): {
         col += addRivalHeadlights(p, uRival1);
 
         // Subtle glass bezel vignette & auto-dimming mirror tint
+        // (quality audit: vignette floor 0.72→0.84 + gain 1.16 agar cermin terbaca)
         float edgeVig = smoothstep(0.56, 0.36, max(abs(centered.x), abs(centered.y)));
-        col *= (0.72 + 0.28 * edgeVig);
+        col *= (0.84 + 0.16 * edgeVig);
         col += vec3(0.04, 0.06, 0.09) * pow(1.0 - edgeVig, 2.0);
-        gl_FragColor = vec4(clamp(col, 0.0, 1.2), 1.0);
+        gl_FragColor = vec4(clamp(col * 1.16, 0.0, 1.2), 1.0);
       }
     `,
     depthWrite: true,
