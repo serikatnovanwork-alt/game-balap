@@ -9,6 +9,7 @@ import { FinishModal, PauseModal } from './components/Modals';
 import { PitStudioDrawer } from './components/PitStudioDrawer';
 import { RaceHUD } from './components/RaceHUD';
 import { CountdownOverlay } from './components/CountdownOverlay';
+import { StoryCinematic } from './components/StoryCinematic';
 import { SplashScreen } from './components/SplashScreen';
 import { TitleScreen } from './components/TitleScreen';
 import { LUXURY_CARS } from './game/carCatalog';
@@ -30,6 +31,7 @@ export default function App() {
   const [trackData, setTrackData] = useState<TrackData | null>(null);
   const [garageOpen, setGarageOpen] = useState(false);
   const [pitStudioOpen, setPitStudioOpen] = useState(false);
+  const [storyActive, setStoryActive] = useState(false);
 
   // Splash studio Serika Game saat boot (?nosplash=1 untuk melewati)
   const skipSplash =
@@ -111,6 +113,17 @@ export default function App() {
     engineRef.current?.startRace(false);
   };
 
+  const handleStartStory = () => {
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    setStoryActive(true);
+  };
+
+  const handleStoryFinish = () => {
+    // Cerita selesai/dilewati → transisi mulus ke grid start (config aktif)
+    setStoryActive(false);
+    engineRef.current?.startRace(false);
+  };
+
   const handleRestartRace = () => {
     (document.activeElement as HTMLElement | null)?.blur?.();
     engineRef.current?.startRace(false);
@@ -145,12 +158,21 @@ export default function App() {
         <SplashScreen ready={engineReady} onComplete={() => setBooted(true)} />
       )}
 
-      {booted && hud?.phase === 'title' && (
+      {storyActive && engineReady && engineRef.current && (
+        <StoryCinematic
+          engine={engineRef.current}
+          canvasLayer={mountRef.current}
+          onFinish={handleStoryFinish}
+        />
+      )}
+
+      {booted && hud?.phase === 'title' && !storyActive && (
         <TitleScreen
           config={config}
           muted={hud.muted}
           onChangeConfig={handleChangeConfig}
           onStartRace={handleStartRace}
+          onStartStory={handleStartStory}
           onToggleMute={handleToggleMute}
           onRevCar={handleRevCar}
           onOpenGarage={() => setGarageOpen(true)}
